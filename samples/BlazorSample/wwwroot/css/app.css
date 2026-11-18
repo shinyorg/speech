@@ -661,3 +661,11 @@ textarea:focus, input[type="text"]:focus, select:focus {
     text-align: center;
     z-index: 1000;
 }
+
+/* Embedded in a docs page (Layout/EmbedLayout.razor): the frame has the docs' fixed height and the app
+   screen scrolls inside it, so the document itself never does. */
+html.shiny-embed,
+html.shiny-embed body {
+    overflow: hidden;
+    background: transparent;
+}

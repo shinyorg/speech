@@ -1,0 +1,31 @@
+/* The pages are a phone-style app screen (MainLayout's .app-container without the tab bar): the
+   frame keeps the docs' fixed height and .page-content scrolls inside it. The app is dark-only, so
+   unlike the other samples the background stays its own. */
+.embed-content {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+    /* the app's own phone-width column (.app-container), centred in a wide frame */
+    max-width: 600px;
+    margin: 0 auto;
+    background: var(--bg);
+}
+
+#blazor-error-ui {
+    display: none;
+    background: #FEE2E2;
+    color: #991B1B;
+    padding: 12px;
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    z-index: 1000;
+}
+
+#blazor-error-ui .dismiss {
+    cursor: pointer;
+    position: absolute;
+    right: 12px;
+    top: 8px;
+}
