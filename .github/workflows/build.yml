@@ -55,7 +55,7 @@ jobs:
         if [ -n "${{ steps.version.outputs.version }}" ]; then
           args+=("-property:Version=${{ steps.version.outputs.version }}")
         fi
-        dotnet build Build.slnf /restore -m -property:Configuration=Release "${args[@]}"
+        dotnet build Build.slnf -restore -m -property:Configuration=Release "${args[@]}"
 
     - name: Post NuGet Artifacts
       uses: actions/upload-artifact@v7
