@@ -8,6 +8,15 @@ Shiny.Speech is a cross-platform speech-to-text / text-to-speech and audio captu
 with pluggable cloud providers (Azure, OpenAI, ElevenLabs, Microsoft.Extensions.AI) plus native
 on-device recognition.
 
+## Branching & releases
+
+- `main` is the only long-lived branch; work happens on short-lived branches merged into it.
+- The package version comes from the **git tag**: push `vX.Y.Z` (or `vX.Y.Z-beta.N`) on `main` and
+  `.github/workflows/build.yml` builds that exact version and publishes it to NuGet. **Only tag
+  builds publish.** Branch, PR and local builds are `4.0.0-dev` (`<Version>` in
+  `src/Directory.Build.props`) and are never pushed. Bump that dev version when starting a new major.
+- There is no Nerdbank.GitVersioning / `version.json` any more.
+
 ## Documentation site
 
 The public docs live in a **separate repo**: `~/Desktop/dev/documentation` (Astro / Starlight).

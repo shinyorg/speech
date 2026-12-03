@@ -6,7 +6,7 @@ This repository is the home for two complementary library families:
 - **Shiny.Audio** — Cross-platform microphone capture (`IAudioSource`) and concurrent stream playback (`IAudioPlayer` / `IAudioPlayback`) with VU-level metering, a live mic-to-output **monitor** (`IAudioMonitor`), audio **route enumeration/selection** (`IAudioDevices`), WAV **recording** (`IAudioRecorder`), real-time capture **effects** (`AudioEffectChain` — pitch, echo, reverb, filters), and echo-cancelled **full-duplex voice** for calls (`IAudioDuplex`), all discoverable through one `IAudio` facade. Usable on its own; also the audio backbone for Shiny.Speech.
 - **Shiny.AiConversation** — Session-based AI conversations over Microsoft.Extensions.AI: streamed replies, typed questions, persisted and resumable sessions, compaction, assistant memory and token/context tracking, with voice (wake word, push-to-talk, interruption, text-to-speech), a MAUI chat UI and a camera tool layered on top. AiConversation drives much of the real-world feature set (and bug surface) of the speech stack, which is why both live and ship from here together.
 
-All packages share a single version, defined by `version.json` at the repo root (Nerdbank.GitVersioning).
+All packages share a single version, taken from the release tag: pushing a `v4.0.0` (or `v4.0.0-beta.1`) tag on `main` builds and publishes that version to NuGet. Branch and local builds produce `4.0.0-dev` packages that are never published.
 
 👉 **[Try the live Blazor WebAssembly playground](https://shinyorg.github.io/speech/)** — speech-to-text, text-to-speech, and
 the AI conversation loop running in the browser. Source: [`samples/BlazorSample`](samples/BlazorSample).
@@ -24,7 +24,7 @@ the AI conversation loop running in the browser. Source: [`samples/BlazorSample`
 | **Shiny.Speech.Azure** | Azure AI Speech provider (STT + TTS) | net10.0 |
 | **Shiny.Speech.ElevenLabs** | ElevenLabs provider (STT + TTS) | net10.0 |
 | **Shiny.Speech.Typecast** | Typecast provider (TTS only, via the `typecast-csharp` SDK) | net10.0 |
-| **Shiny.Speech.Linux.Whisper** | On-device, offline STT for Linux (incl. Raspberry Pi) running Whisper locally through whisper.cpp — no cloud account, no network | net10.0 |
+| **Shiny.Speech.Whisper** | On-device, offline STT and audio-file transcription with Whisper (whisper.cpp) on macOS, Windows, Linux (incl. Raspberry Pi), iOS and Android, plus a model catalog and downloader — no cloud account, no network, no OS recognizer | net10.0 |
 | **Shiny.AiConversation** | `IAiSessionManager` / `IAiSession`: persisted, streaming AI sessions with typed questions and context tracking (no audio dependency) | net10.0 |
 | **Shiny.AiConversation.Voice** | `IVoiceConversation`: push-to-talk, wake word, follow-up, interruption and sentence-streamed text-to-speech over Shiny.Speech | net10.0 |
 | **Shiny.AiConversation.Maui** | `AiChatView` (a Shiny.Maui.Controls `ChatView` bound to a session) and `AiMemoryView` | net10.0 (MAUI) |
@@ -258,7 +258,7 @@ if (stt.IsInputAnalysisSupported)
 | `IAudioPlayer` (generic playback) | ✅ | ✅ | ❌ | ❌ | ✅ |
 | Cloud `ISpeechToTextService` (Azure / OpenAI / ElevenLabs / custom) | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Native `ISpeechToTextService` | ✅ | ✅ | ❌ | ❌ | n/a |
-| On-device `ISpeechToTextService` (Whisper) | ❌ | ❌ | ❌ | ❌ | ✅ |
+| On-device `ISpeechToTextService` + file transcription (Whisper) | ✅ | ✅ | ✅ | ❌ | ✅ |
 | `IAudioSource` (raw capture) | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `IAudioMonitor` (live monitor) | ✅ | ✅ | n/a | n/a | ✅ |
 
@@ -266,7 +266,7 @@ Cloud recognition meters the `IAudioSource` feeding the provider, so it works ev
 recognition depends on the platform: Apple taps the recognizer's own input node, Android reports the
 `SpeechRecognizer` RMS callback, while Windows' and the browser's recognizers own the mic and expose
 no level at all. Linux has no OS speech engine to wrap, so there is no native STT/TTS there at all —
-but every cloud provider works, `Shiny.Speech.Linux.Whisper` covers offline recognition, and playback
+but every cloud provider works, `Shiny.Speech.Whisper` covers offline recognition, and playback
 metering is supported because the Linux player decodes to PCM in managed code and sees every sample.
 
 On Apple platforms, native TTS routes `AVSpeechSynthesizer` through `AVAudioEngine` +
@@ -789,7 +789,7 @@ builder.Services.AddCloudSpeechToText<MyCloudSttProvider>();
 | Android 26+ | SpeechRecognizer | Android TTS | AudioRecord | MediaPlayer |
 | Windows 10 19041+ | Windows.Media.SpeechRecognition | Windows.Media.SpeechSynthesis | AudioGraph | MediaPlayer |
 | Browser (WASM) | Web Speech API (`SpeechRecognition`) | Web Speech API (`SpeechSynthesis`) | Web Audio API (`getUserMedia` + `ScriptProcessorNode`) | HTML5 `Audio` |
-| Linux (`Shiny.Audio.Linux`) | Whisper on-device (`Shiny.Speech.Linux.Whisper`) or any cloud provider | ❌ native — use a cloud provider | PulseAudio / PipeWire (`pa_simple`), ALSA fallback | PulseAudio / PipeWire (`pa_simple`), ALSA fallback |
+| Linux (`Shiny.Audio.Linux`) | Whisper on-device (`Shiny.Speech.Whisper`) or any cloud provider | ❌ native — use a cloud provider | PulseAudio / PipeWire (`pa_simple`), ALSA fallback | PulseAudio / PipeWire (`pa_simple`), ALSA fallback |
 
 ### Linux
 
@@ -834,73 +834,96 @@ Notes:
   iOS's `AVRoutePickerView`; routing lives in the desktop environment's sound settings. `Changed`
   fires on PulseAudio/PipeWire only (ALSA has no change notification).
 
-### Whisper on-device (Linux)
+### Whisper on-device (macOS, Windows, Linux, iOS, Android)
 
-**`Shiny.Speech.Linux.Whisper`** runs OpenAI's Whisper locally through
+**`Shiny.Speech.Whisper`** runs OpenAI's Whisper locally through
 [whisper.cpp](https://github.com/ggerganov/whisper.cpp) (via
-[Whisper.net](https://github.com/sandrohanea/whisper.net)) — the closest thing Linux has to the
-native recognizers iOS, Android and Windows ship with. No cloud account, no API key, no network at
-runtime, no per-minute billing.
+[Whisper.net](https://github.com/sandrohanea/whisper.net)). No cloud account, no API key, no network
+after the model is downloaded, no per-minute billing, and no dependency on the OS recognizer — it
+works on a Mac with Dictation and Siri turned off. Audio never leaves the device.
+
+It does two jobs with one loaded model:
+
+- **Live recognition** — a normal `ISpeechToTextService` (`ListenUntilSilence()`,
+  `StatementAfterKeyword()` and the rest work unchanged).
+- **File transcription** — `IWhisperTranscriber` turns a recorded WAV (any sample rate, any channel
+  count) into text with timestamped segments.
 
 ```csharp
 using Shiny;
-using Shiny.Speech.Linux;
+using Shiny.Speech.Whisper;
 using Whisper.net.Ggml;
 
-builder.Services.AddLinuxAudio();               // must come first — supplies IAudioSource
-builder.Services.AddLinuxWhisperSpeechToText(GgmlType.BaseEn, QuantizationType.Q5_1);
-
-// or with full control:
-builder.Services.AddLinuxWhisperSpeechToText(new WhisperConfig
+// Linux only: call AddLinuxAudio() first — it supplies the IAudioSource live recognition reads.
+// iOS, Mac Catalyst, macOS, Android and Windows get theirs from Shiny.Audio automatically.
+builder.Services.AddWhisperSpeechToText(new WhisperConfig
 {
     ModelType = GgmlType.BaseEn,
-    Quantization = QuantizationType.Q5_1,
-    InitialPrompt = "Shiny, MAUI, Blazor",      // bias the decoder toward your vocabulary
-    SilenceRmsThreshold = 500                   // VAD sensitivity
+    AutoDownloadModel = false,               // the app downloads the model from its own UI
+    InitialPrompt = "Shiny, MAUI, Blazor"    // bias the decoder toward your vocabulary
 });
+
+// File transcription only (no microphone, no IAudioSource):
+builder.Services.AddWhisperTranscriber(new WhisperConfig { ModelType = GgmlType.BaseEn });
 ```
-
-It registers a normal `ISpeechToTextService`, so `ListenUntilSilence()`, `StatementAfterKeyword()`
-and the rest of the extension methods work unchanged. Registration is a **no-op off Linux**, so it is
-safe to leave in shared startup code.
-
-The model is downloaded from Hugging Face on first use and cached in
-`~/.local/share/shiny.speech/whisper`. That first call costs a download plus several seconds of model
-load, so call `PrepareAsync()` at startup rather than making the user's first utterance pay for it:
 
 ```csharp
-var provider = host.Services.GetRequiredService<ISpeechToTextProvider>();
-await ((WhisperSpeechToTextProvider)provider).PrepareAsync();
+var result = await transcriber.TranscribeFileAsync(path, new WhisperTranscriptionOptions
+{
+    Language = "auto",                       // or "en", "de", ...
+    Translate = false,                       // true: translate to English
+    Progress = new Progress<double>(p => Progress = p)
+}, ct);
+
+Console.WriteLine(result.Text);
+foreach (var segment in result.Segments)
+    Console.WriteLine($"{segment.Start:mm\\:ss} {segment.Text}");
 ```
+
+**Models.** `WhisperModels.All` is a catalog an app can show as a picker: display name, file name,
+direct download URL, exact size in bytes, SHA-256, English-only or multilingual, relative speed and
+accuracy, and a "good for" line. `WhisperModels.GetRecommended()` picks a default for the current
+device (Base on desktops, Base Q5_1 on phones, Tiny Q5_1 on a Raspberry Pi).
+
+```csharp
+var model = WhisperModels.GetRecommended(englishOnly: true);  // Base (English), 148 MB on a desktop
+
+if (!store.IsDownloaded(model))                                // IWhisperModelStore
+{
+    await store.DownloadAsync(model, new Progress<WhisperDownloadProgress>(p =>
+        Status = $"{p.BytesDownloaded:N0} of {p.TotalBytes:N0}"), ct);
+}
+await models.PrepareAsync();                                  // WhisperFactoryCache: load once, up front
+```
+
+**Bring your own downloader.** Download `model.DownloadUri` to `store.GetModelPath(model)` with any
+downloader (resumable, background transfer); the provider and transcriber pick the file up from there.
+`IsDownloaded` only returns true for a file with the catalog's exact size and a ggml header, so a
+partial download reads as "not downloaded" instead of reaching native code.
+
+Models are cached in `~/Library/Application Support/shiny.speech/whisper` on macOS,
+`%LOCALAPPDATA%\shiny.speech\whisper` on Windows, `$XDG_DATA_HOME/shiny.speech/whisper`
+(`~/.local/share/...`) on Linux and the app's private data folder on iOS / Android
+(`WhisperConfig.ModelDirectory` overrides it). `store.Delete(model)` removes one.
 
 Notes:
 
-- **Speech-to-text only.** Whisper is a recognition model; there is no Whisper TTS. Pair it with a
-  cloud TTS provider, or skip TTS entirely.
-- **No partial results.** Whisper is a batch model with a 30-second window, not a streaming
-  recognizer. The provider runs client-side voice activity detection over the mic stream and turns
-  each speech→silence segment into one inference and one `IsFinal = true` result — the same shape as
-  the ElevenLabs Scribe provider. Tune with `SilenceRmsThreshold`, `MinUtteranceDurationMs` and
+- **Natives.** The bundled `Whisper.net.Runtime` covers `win-x64/x86/arm64`, `linux-x64/arm64/arm`,
+  `osx-x64`, `osx-arm64` (with the **Metal** GPU backend built in, used when `UseGpu` is true, the
+  default), iOS, Mac Catalyst and Android. Add `Whisper.net.Runtime.Cuda` / `.Vulkan` / `.CoreML` /
+  `.OpenVino` to the app for other accelerators, or `Whisper.net.Runtime.NoAvx` for x64 CPUs without
+  AVX/AVX2/FMA/F16C.
+- **Speech-to-text only.** There is no Whisper TTS.
+- **No partial results in live recognition.** Whisper is a batch model with a 30-second window. The
+  provider runs voice activity detection over the mic stream and turns each speech→silence segment
+  into one `IsFinal = true` result. Tune with `SilenceRmsThreshold`, `MinUtteranceDurationMs` and
   `MaxUtteranceDurationMs`.
-- **Model sizing.** `Tiny`/`Base` are the realistic choices on a Raspberry Pi 4/5 — expect roughly
-  realtime at `Base`, slower above `Small`. This suits push-to-talk and wake-word-then-command far
-  better than continuous dictation. On x64 desktops/servers, `Small` and up are comfortable. The
-  `*En` variants are meaningfully more accurate than the multilingual model of the same size when you
-  only need English.
-- **Platform support is all mainstream Linux, not just Pi** — `linux-x64`, `linux-arm64` and
-  `linux-arm` natives all ship. Requirements are `libstdc++6` and glibc 2.31+ (Debian 11+ / Ubuntu
-  20.04+ / Raspberry Pi OS Bullseye+). On **x86/x64 the CPU must support AVX, AVX2, FMA and F16C**;
-  older CPUs need an added `Whisper.net.Runtime.NoAvx` package reference. ARM has no such
-  requirement.
-- **Trim the natives on publish.** The bundled `Whisper.net.Runtime` carries binaries for every
-  platform it supports; publishing with an explicit RID (`dotnet publish -r linux-arm64`) copies only
-  the ones you need.
-- **GPU is opt-in.** Add `Whisper.net.Runtime.Cuda` (or `.Vulkan`) and set `UseGpu = true`; the CPU
-  runtime bundled here ignores the flag.
-- **Hallucination guards are on by default.** Whisper emits `[BLANK_AUDIO]` and `(wind blowing)`-style
-  annotations for silence and noise; `FilterNonSpeechAnnotations` strips them and drops results that
-  filter down to nothing. `CarryContextBetweenUtterances` is off so a bad transcription can't poison
-  everything after it.
+- **Hallucination guards are on by default.** `FilterNonSpeechAnnotations` strips `[BLANK_AUDIO]` /
+  `(wind blowing)` annotations in both live and file transcription.
+- **`Shiny.Speech.Linux.Whisper` has been removed** in favour of this package. Replace
+  `AddLinuxWhisperSpeechToText(...)` with `AddWhisperSpeechToText(...)` and `using Shiny.Speech.Linux;`
+  with `using Shiny.Speech.Whisper;` — the config properties are the same (`UseGpu` now defaults to
+  true), and existing Linux model caches in `~/.local/share/shiny.speech/whisper` are reused.
 
 ### Browser (Blazor WebAssembly)
 

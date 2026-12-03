@@ -15,6 +15,10 @@
         <PackageReleaseNotes>https://shinylib.net</PackageReleaseNotes>
         <RepositoryUrl>https://github.com/shinyorg/speech</RepositoryUrl>
         <RepositoryType>git</RepositoryType>
+        <!-- Branch and local builds are always a dev prerelease. The build workflow overrides this
+             from the git tag (v4.0.0 -> 4.0.0, v4.0.0-beta.1 -> 4.0.0-beta.1), and only tag builds
+             publish to NuGet. -->
+        <Version>4.0.0-dev</Version>
         <CI Condition="'$(GITHUB_ACTIONS)' == 'true'">true</CI>
         <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
 
@@ -44,8 +48,6 @@
     </PropertyGroup>
 
     <ItemGroup>
-        <PackageReference Include="Nerdbank.GitVersioning" PrivateAssets="All" />
-
         <!-- One shared package icon (repo-root nuget.png) for every Shiny.* package.
              The readme is per-package and packed from each package's own Directory.Build.props. -->
         <None Include="$(MSBuildThisFileDirectory)..\nuget.png" Pack="true" PackagePath="icon.png" Visible="false" />

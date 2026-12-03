@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <!-- One base-TFM assembly for every OS: Whisper.net picks its own platform build in the
+             consuming app (net10.0-ios / -android / -maccatalyst) and the native runtime is chosen
+             at load time, so there is nothing per-platform to compile here. -->
+        <TargetFramework>$(BaseTargetFramework)</TargetFramework>
+        <RootNamespace>Shiny.Speech.Whisper</RootNamespace>
+        <Description>Shiny Speech Whisper - on-device, offline speech-to-text and audio file transcription with Whisper (whisper.cpp) on macOS, Windows, Linux, iOS and Android, with a model catalog and downloader</Description>
+        <PackageTags>whisper whispercpp stt speech-to-text transcription offline ondevice macos windows linux raspberrypi ios android shiny</PackageTags>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="Shiny.Speech.Tests" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\Shiny.Speech.Cloud\Shiny.Speech.Cloud.csproj" />
+        <PackageReference Include="Whisper.net" />
+        <!-- The CPU runtime: win-x64/x86/arm64, linux-x64/arm64/arm, macos-x64 and macos-arm64
+             (which already includes the Metal backend), iOS, Mac Catalyst, tvOS and Android.
+             PrivateAssets="none" so its build/ targets (which copy the natives) reach the app
+             instead of stopping at this library. GPU runtimes (Cuda, Vulkan, CoreML, OpenVino)
+             are added by the app; Whisper.net's loader probes whatever is present. -->
+        <PackageReference Include="Whisper.net.Runtime" PrivateAssets="none" />
+    </ItemGroup>
+
+    <!-- Whisper.net.Runtime's build targets add its native binaries as None items with Pack="true",
+         which would flatten every platform's natives into this package's content folder. The natives
+         reach apps through the Whisper.net.Runtime dependency instead, so keep them out of the nupkg. -->
+    <Target Name="ExcludeWhisperNativesFromPack" BeforeTargets="_GetPackageFiles">
+        <ItemGroup>
+            <None Condition="$([System.String]::Copy('%(None.FullPath)').ToLowerInvariant().Contains('whisper.net.runtime'))">
+                <Pack>false</Pack>
+            </None>
+        </ItemGroup>
+    </Target>
+</Project>

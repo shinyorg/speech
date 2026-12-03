@@ -1,18 +1,18 @@
 name: Build
 
+# Release policy: main is the only long-lived branch. Pushes and pull requests to main
+# build and test-pack (version 4.0.0-dev, never published). Pushing a vX.Y.Z or
+# vX.Y.Z-prerelease tag builds that exact version and is the ONLY thing that publishes to NuGet.
 on:
   workflow_dispatch:
-    inputs:
-      logLevel:
-        description: 'Log level'
-        required: true
-        default: 'warning'
+  pull_request:
+    branches:
+    - main
   push:
     branches:
     - main
-    - dev
-    - preview
-    - v*
+    tags:
+    - 'v*'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -29,8 +29,6 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@v7
-      with:
-          fetch-depth: 0
 
     - name: Setup .NET
       uses: actions/setup-dotnet@v6
@@ -38,8 +36,26 @@ jobs:
           dotnet-version: '10.0.x'
           workloads: maui, macos, wasm-tools
 
+    - name: Version from tag
+      id: version
+      if: ${{ github.ref_type == 'tag' }}
+      shell: bash
+      run: |
+        version="${GITHUB_REF_NAME#v}"
+        if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+          echo "::error::Tag '$GITHUB_REF_NAME' is not a vX.Y.Z or vX.Y.Z-prerelease version"
+          exit 1
+        fi
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+
     - name: Build
-      run: dotnet build Build.slnf /restore -m -property:Configuration=Release -property:PublicRelease=true
+      shell: bash
+      run: |
+        args=()
+        if [ -n "${{ steps.version.outputs.version }}" ]; then
+          args+=("-property:Version=${{ steps.version.outputs.version }}")
+        fi
+        dotnet build Build.slnf /restore -m -property:Configuration=Release "${args[@]}"
 
     - name: Post NuGet Artifacts
       uses: actions/upload-artifact@v7
@@ -47,20 +63,13 @@ jobs:
         name: nuget-artifacts
         path: '**/*.nupkg'
 
-    - name: Publish Artifacts
-      uses: actions/upload-artifact@v7
-      with:
-        name: nugets
-        path: ${{ github.workspace }}/artifacts
-        retention-days: 5
-
     - name: NuGet Login (OIDC)
       id: nuget-login
-      if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/v') }}
+      if: ${{ github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') }}
       uses: NuGet/login@v1
       with:
         user: aritchie
 
     - name: Publish NuGets
-      if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/v') }}
+      if: ${{ github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') }}
       run: dotnet nuget push **\*.nupkg --source https://api.nuget.org/v3/index.json --api-key ${{ steps.nuget-login.outputs.NUGET_API_KEY }} --skip-duplicate

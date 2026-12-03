@@ -7,9 +7,12 @@
 
     <ItemGroup>
         <PackageReference Include="TUnit"/>
+        <PackageReference Include="Microsoft.Extensions.DependencyInjection"/>
+        <PackageReference Include="Microsoft.Extensions.Logging"/>
     </ItemGroup>
 
     <ItemGroup>
         <ProjectReference Include="../../Shiny.Speech/Shiny.Speech.csproj"/>
+        <ProjectReference Include="../../Shiny.Speech.Whisper/Shiny.Speech.Whisper.csproj"/>
     </ItemGroup>
 </Project>

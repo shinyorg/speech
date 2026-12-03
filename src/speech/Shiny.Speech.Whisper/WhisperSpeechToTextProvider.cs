@@ -1,16 +1,16 @@
 using System.Runtime.CompilerServices;
 using System.Text;
-using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Shiny.Speech.Cloud;
 using Whisper.net;
 
-namespace Shiny.Speech.Linux;
+namespace Shiny.Speech.Whisper;
 
 /// <summary>
 /// Speech-to-text provider that runs Whisper on-device via whisper.cpp — no cloud account, no
-/// network, no per-minute billing. Built for Linux boxes and SBCs (Raspberry Pi) where there is no
-/// OS speech engine to wrap.
+/// network, no per-minute billing, and no dependency on the OS recognizer (macOS Dictation, Siri,
+/// Windows online speech). Runs on macOS, Windows, Linux (including Raspberry Pi), iOS and Android.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -22,8 +22,9 @@ namespace Shiny.Speech.Linux;
 /// Scribe provider does over HTTP.
 /// </para>
 /// <para>
-/// Inference is CPU-bound and, on a Pi, is not free: expect roughly realtime with <c>Base</c> and
-/// slower than realtime above <c>Small</c>. Suits push-to-talk and wake-word-then-command flows far
+/// On a desktop (and especially Apple silicon, where the default runtime uses Metal) <c>Base</c> is
+/// many times faster than realtime. On a Pi, expect roughly realtime with <c>Base</c> and slower
+/// than realtime above <c>Small</c>; there it suits push-to-talk and wake-word-then-command flows far
 /// better than continuous dictation.
 /// </para>
 /// </remarks>
@@ -35,27 +36,34 @@ public class WhisperSpeechToTextProvider : ISpeechToTextProvider, IDisposable
     const int FrameSamples = SampleRate * FrameDurationMs / 1000; // 320
     const int FrameBytes = FrameSamples * (BitsPerSample / 8);    // 640
 
-    // whisper.cpp needs at least a second of audio to build a mel spectrogram; shorter utterances
-    // are zero-padded up to this rather than rejected by the native layer.
-    const int MinSamples = SampleRate;
-
-    // [BLANK_AUDIO], (wind blowing), ♪ music ♪ — Whisper's non-speech annotations.
-    static readonly Regex NonSpeechAnnotation = new(
-        @"\[[^\]]*\]|\([^)]*\)|♪[^♪]*♪|♪",
-        RegexOptions.Compiled
-    );
-
     readonly WhisperConfig config;
-    readonly ILogger<WhisperSpeechToTextProvider> logger;
-    readonly SemaphoreSlim modelLock = new(1, 1);
-    WhisperFactory? factory;
+    readonly WhisperFactoryCache models;
+    readonly ILogger logger;
+    readonly bool ownsModels;
 
     public WhisperSpeechToTextProvider(
         WhisperConfig config,
+        WhisperFactoryCache models,
         ILogger<WhisperSpeechToTextProvider> logger)
+        : this(config, models, (ILogger)logger, false) { }
+
+    /// <summary>
+    /// For subclasses and use without dependency injection.
+    /// </summary>
+    /// <param name="config">Model and recognition settings.</param>
+    /// <param name="models">The shared model cache, or <c>null</c> to create (and own) one.</param>
+    /// <param name="logger">Optional logger.</param>
+    /// <param name="ownsModels">Dispose <paramref name="models"/> with this provider.</param>
+    protected WhisperSpeechToTextProvider(
+        WhisperConfig config,
+        WhisperFactoryCache? models,
+        ILogger? logger,
+        bool ownsModels)
     {
         this.config = config;
-        this.logger = logger;
+        this.logger = logger ?? NullLogger.Instance;
+        this.ownsModels = ownsModels || models == null;
+        this.models = models ?? new WhisperFactoryCache(config, new WhisperModelStore(config));
     }
 
     public event EventHandler<SpeechRecognitionError>? Error;
@@ -66,24 +74,21 @@ public class WhisperSpeechToTextProvider : ISpeechToTextProvider, IDisposable
     /// download, so a daemon or kiosk app should call this at startup instead of making the user's
     /// first utterance pay for it.
     /// </summary>
-    public async Task PrepareAsync(CancellationToken cancellationToken = default)
-        => await this.GetFactoryAsync(cancellationToken).ConfigureAwait(false);
+    public Task PrepareAsync(CancellationToken cancellationToken = default)
+        => this.models.PrepareAsync(null, cancellationToken);
 
     public async IAsyncEnumerable<SpeechRecognitionResult> RecognizeAsync(
         Stream audioStream,
         SpeechRecognitionOptions? options = null,
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        if (!OperatingSystem.IsLinux())
-            throw new PlatformNotSupportedException("Shiny.Speech.Linux.Whisper runs on Linux only.");
-
         options ??= new SpeechRecognitionOptions();
 
         var silenceTimeoutMs = (int)options.SilenceTimeout.TotalMilliseconds;
         if (silenceTimeoutMs <= 0)
             silenceTimeoutMs = 2000;
 
-        var whisperFactory = await this.GetFactoryAsync(cancellationToken).ConfigureAwait(false);
+        var whisperFactory = await this.models.GetFactoryAsync(null, cancellationToken).ConfigureAwait(false);
 
         // One processor per session: it carries the decoder options (language, prompt) which are
         // fixed for the session, and it is not safe to use concurrently — the loop below is strictly
@@ -175,69 +180,28 @@ public class WhisperSpeechToTextProvider : ISpeechToTextProvider, IDisposable
         }
     }
 
-    async Task<WhisperFactory> GetFactoryAsync(CancellationToken cancellationToken)
-    {
-        if (this.factory != null)
-            return this.factory;
-
-        await this.modelLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            if (this.factory != null)
-                return this.factory;
-
-            var path = await WhisperModelResolver
-                .ResolveAsync(this.config, this.logger, cancellationToken)
-                .ConfigureAwait(false);
-
-            this.logger.LogInformation("Loading whisper model {Path}", path);
-            this.factory = WhisperFactory.FromPath(path, new WhisperFactoryOptions
-            {
-                UseGpu = this.config.UseGpu
-            });
-            this.logger.LogInformation("Whisper model loaded");
-
-            return this.factory;
-        }
-        finally
-        {
-            this.modelLock.Release();
-        }
-    }
-
     WhisperProcessor BuildProcessor(WhisperFactory whisperFactory, SpeechRecognitionOptions options)
     {
         // A session Culture wins over the configured default; "auto" lets Whisper detect per utterance.
         var language = options.Culture?.TwoLetterISOLanguageName ?? this.config.Language;
 
-        var builder = whisperFactory
-            .CreateBuilder()
-            .WithLanguage(language)
-            .WithThreads(this.config.Threads ?? DefaultThreads)
-            .WithNoSpeechThreshold(this.config.NoSpeechThreshold)
-            .WithProbabilities();
-
-        if (!this.config.CarryContextBetweenUtterances)
-            builder = builder.WithNoContext();
-
-        if (this.config.Translate)
-            builder = builder.WithTranslate();
-
-        if (!String.IsNullOrWhiteSpace(this.config.InitialPrompt))
-            builder = builder.WithPrompt(this.config.InitialPrompt);
-
         this.logger.LogDebug(
-            "Whisper processor built (model: {Model}, language: {Language}, threads: {Threads})",
+            "Whisper processor built (model: {Model}, language: {Language})",
             this.config.ModelType,
-            language,
-            this.config.Threads ?? DefaultThreads
+            language
         );
-        return builder.Build();
-    }
 
-    // Leave a core for audio capture — it matters on a 4-core Pi and costs nothing on a big box,
-    // where whisper.cpp stops scaling past a handful of threads anyway.
-    static int DefaultThreads => Math.Max(1, Math.Min(Environment.ProcessorCount - 1, 4));
+        return WhisperProcessorFactory
+            .CreateBuilder(
+                whisperFactory,
+                this.config,
+                language,
+                this.config.Translate,
+                this.config.InitialPrompt,
+                !this.config.CarryContextBetweenUtterances
+            )
+            .Build();
+    }
 
     async Task<SpeechRecognitionResult?> TranscribeAsync(WhisperProcessor processor, MemoryStream pcm)
     {
@@ -256,19 +220,16 @@ public class WhisperSpeechToTextProvider : ISpeechToTextProvider, IDisposable
 
         try
         {
-            await foreach (var segment in processor.ProcessAsync(samples.AsMemory(), cts.Token).ConfigureAwait(false))
+            var decoded = processor
+                .ProcessAsync(samples.AsMemory(), cts.Token)
+                .Select(segment => (Text: WhisperText.Clean(segment.Text, this.config.FilterNonSpeechAnnotations), segment.Probability))
+                .Where(segment => segment.Text.Length > 0);
+
+            await foreach (var segment in decoded.ConfigureAwait(false))
             {
-                var segmentText = this.config.FilterNonSpeechAnnotations
-                    ? NonSpeechAnnotation.Replace(segment.Text, " ")
-                    : segment.Text;
-
-                segmentText = segmentText.Trim();
-                if (segmentText.Length == 0)
-                    continue;
-
                 if (text.Length > 0)
                     text.Append(' ');
-                text.Append(segmentText);
+                text.Append(segment.Text);
 
                 probabilitySum += segment.Probability;
                 segments++;
@@ -294,12 +255,12 @@ public class WhisperSpeechToTextProvider : ISpeechToTextProvider, IDisposable
 
     /// <summary>
     /// Converts 16-bit little-endian PCM to the normalized float samples whisper.cpp expects,
-    /// zero-padding short utterances up to <see cref="MinSamples"/>.
+    /// zero-padding short utterances up to one second (whisper.cpp's minimum).
     /// </summary>
     static float[] ToFloatSamples(ReadOnlySpan<byte> pcm)
     {
         var sampleCount = pcm.Length / 2;
-        var samples = new float[Math.Max(sampleCount, MinSamples)];
+        var samples = new float[Math.Max(sampleCount, SampleRate)];
 
         for (var i = 0; i < sampleCount; i++)
         {
@@ -341,9 +302,13 @@ public class WhisperSpeechToTextProvider : ISpeechToTextProvider, IDisposable
 
     public void Dispose()
     {
-        this.factory?.Dispose();
-        this.factory = null;
-        this.modelLock.Dispose();
+        this.Dispose(true);
         GC.SuppressFinalize(this);
+    }
+
+    protected virtual void Dispose(bool disposing)
+    {
+        if (disposing && this.ownsModels)
+            this.models.Dispose();
     }
 }

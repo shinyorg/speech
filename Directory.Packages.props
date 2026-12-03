@@ -3,7 +3,6 @@
         <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     </PropertyGroup>
     <ItemGroup>
-        <PackageVersion Include="Nerdbank.GitVersioning" Version="3.9.50"/>
         <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.5"/>
         <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.5"/>
         <PackageVersion Include="Shiny.Core" Version="5.2.3"/>
@@ -26,7 +25,8 @@
         <PackageVersion Include="typecast-csharp" Version="0.3.7"/>
         <!-- Managed MP3 decoder for the Linux player: Linux has no system decoder to P/Invoke. -->
         <PackageVersion Include="NLayer" Version="2.0.1"/>
-        <!-- whisper.cpp bindings + CPU native runtime for on-device STT on Linux (incl. ARM/Pi). -->
+        <!-- whisper.cpp bindings + native runtime for on-device STT (Shiny.Speech.Whisper): win/linux/macOS
+             (macos-arm64 includes Metal), iOS, Mac Catalyst, Android. GPU runtimes are added by apps. -->
         <PackageVersion Include="Whisper.net" Version="1.9.1"/>
         <PackageVersion Include="Whisper.net.Runtime" Version="1.9.1"/>
     </ItemGroup>
@@ -37,6 +37,7 @@
         <PackageVersion Include="Shiny.Maui.Controls.Camera" Version="2.1.0"/>
         <PackageVersion Include="CommunityToolkit.Mvvm" Version="8.4.2"/>
         <PackageVersion Include="Microsoft.Extensions.Logging.Debug" Version="10.0.9"/>
+        <PackageVersion Include="Microsoft.Extensions.Logging" Version="10.0.9"/>
         <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.9"/>
         <PackageVersion Include="Imposter" Version="0.1.9"/>
         <PackageVersion Include="TUnit" Version="1.58.0"/>

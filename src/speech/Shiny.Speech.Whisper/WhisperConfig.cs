@@ -1,6 +1,6 @@
 using Whisper.net.Ggml;
 
-namespace Shiny.Speech.Linux;
+namespace Shiny.Speech.Whisper;
 
 /// <summary>
 /// Options for the on-device Whisper speech-to-text provider. Properties are mutable, but the model
@@ -18,7 +18,9 @@ public record WhisperConfig
     /// <item><description><c>Medium</c> and the <c>Large</c> variants — desktop/server class only.</description></item>
     /// </list>
     /// The <c>*En</c> variants are English-only and noticeably better than the multilingual model of
-    /// the same size when you only need English.
+    /// the same size when you only need English. <see cref="WhisperModels.All"/> lists every model
+    /// with its size and what it is good for, and <see cref="WhisperModels.GetRecommended(WhisperDeviceClass)"/>
+    /// picks a default per device class.
     /// </summary>
     public GgmlType ModelType { get; set; } = GgmlType.Base;
 
@@ -40,7 +42,10 @@ public record WhisperConfig
 
     /// <summary>
     /// Directory used to cache downloaded models when <see cref="ModelPath"/> is not set.
-    /// Default: <c>$XDG_DATA_HOME/shiny.speech/whisper</c> (i.e. <c>~/.local/share/shiny.speech/whisper</c>).
+    /// Default: <see cref="WhisperModelStore.DefaultModelDirectory"/> — <c>~/Library/Application Support/shiny.speech/whisper</c>
+    /// on macOS, <c>%LOCALAPPDATA%\shiny.speech\whisper</c> on Windows,
+    /// <c>$XDG_DATA_HOME/shiny.speech/whisper</c> (<c>~/.local/share/...</c>) on Linux and the app's
+    /// private data folder on iOS / Android.
     /// </summary>
     public string? ModelDirectory { get; set; }
 
@@ -63,11 +68,19 @@ public record WhisperConfig
     public int? Threads { get; set; }
 
     /// <summary>
-    /// Ask Whisper.net to use a GPU runtime. Only meaningful when a GPU runtime package
-    /// (<c>Whisper.net.Runtime.Cuda</c>, <c>Whisper.net.Runtime.Vulkan</c>) is also referenced —
-    /// the CPU runtime shipped with this package ignores it. Default: false.
+    /// Let whisper.cpp use a GPU backend when the loaded native runtime has one. On Apple silicon
+    /// Macs the default runtime includes Metal, so this is a real speed-up there; on Windows/Linux it
+    /// only matters once a GPU runtime package (<c>Whisper.net.Runtime.Cuda</c>,
+    /// <c>Whisper.net.Runtime.Vulkan</c>) is referenced — the CPU runtime ignores it. Default: true.
     /// </summary>
-    public bool UseGpu { get; set; }
+    public bool UseGpu { get; set; } = true;
+
+    /// <summary>
+    /// Base address models are downloaded from, for a mirror or an internal server that serves the
+    /// same file names (<c>{ModelDownloadBaseUri}/ggml-base.en.bin</c>). Leave <c>null</c> to use
+    /// each catalog entry's Hugging Face URL (<see cref="WhisperModelInfo.DownloadUri"/>).
+    /// </summary>
+    public Uri? ModelDownloadBaseUri { get; set; }
 
     /// <summary>
     /// BCP-47 language code to transcribe (e.g. <c>"en"</c>, <c>"de"</c>), or <c>"auto"</c> to let
