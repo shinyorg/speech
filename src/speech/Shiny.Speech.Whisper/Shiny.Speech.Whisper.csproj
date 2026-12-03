@@ -24,6 +24,12 @@
         <PackageReference Include="Whisper.net.Runtime" PrivateAssets="none" />
     </ItemGroup>
 
+    <ItemGroup>
+        <!-- Filters Whisper.net.Runtime's natives down to the consuming app's platform and RID (see the file).
+             buildTransitive so it also reaches apps that get this package through a class library. -->
+        <None Include="buildTransitive\Shiny.Speech.Whisper.targets" Pack="true" PackagePath="buildTransitive\;build\" />
+    </ItemGroup>
+
     <!-- Whisper.net.Runtime's build targets add its native binaries as None items with Pack="true",
          which would flatten every platform's natives into this package's content folder. The natives
          reach apps through the Whisper.net.Runtime dependency instead, so keep them out of the nupkg. -->

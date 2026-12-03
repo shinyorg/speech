@@ -1,0 +1,116 @@
+<Project>
+    <!--
+        Shiny.Speech.Whisper: keep only the Whisper.net native binaries the consuming app can load.
+
+        Whisper.net.Runtime adds its natives as None items with CopyToOutputDirectory, and a net10.0
+        library that references Shiny.Speech.Whisper hands every RID's natives (Linux .so, Windows .dll,
+        both macOS architectures) to the app that references it. Plain .NET apps cope, but app heads
+        don't: the macOS SDK runs install_name_tool on every .so/.dylib it finds and links the
+        executable against them, which fails on non-Mach-O files and on the other architecture.
+
+        Per consuming project:
+          net*-macos              only runtimes/macos-<arch> for the RuntimeIdentifier (both archs when none),
+                                  copied verbatim into Contents/MonoBundle/runtimes/... where Whisper.net's
+                                  loader looks, and not linked or re-identified (that would break the
+                                  @rpath references between the ggml dylibs)
+          net*-ios/-maccatalyst/
+          -tvos/-android/browser  none (those heads use Whisper.net.Runtime's static or per-ABI libraries)
+          net*-windows            win-<arch> for the RuntimeIdentifier (all win-* when none)
+          net* (no platform)      the RuntimeIdentifier's natives when one is set, otherwise all of them
+
+        Opt out with <ShinyWhisperFilterNatives>false</ShinyWhisperFilterNatives>.
+    -->
+
+    <Target Name="_ShinyWhisperComputeAllowedNatives">
+        <PropertyGroup>
+            <_ShinyWhisperPlatform>$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)'))</_ShinyWhisperPlatform>
+            <_ShinyWhisperRid>$(RuntimeIdentifier)</_ShinyWhisperRid>
+            <_ShinyWhisperArch Condition="'$(_ShinyWhisperRid)' != ''">$(_ShinyWhisperRid.Substring($([MSBuild]::Add($(_ShinyWhisperRid.LastIndexOf('-')), 1))))</_ShinyWhisperArch>
+            <_ShinyWhisperOs Condition="$(_ShinyWhisperRid.StartsWith('osx'))">macos</_ShinyWhisperOs>
+            <_ShinyWhisperOs Condition="$(_ShinyWhisperRid.StartsWith('win'))">win</_ShinyWhisperOs>
+            <_ShinyWhisperOs Condition="$(_ShinyWhisperRid.StartsWith('linux'))">linux</_ShinyWhisperOs>
+
+            <!-- ';folder;folder;' list of Whisper.net.Runtime build folders to keep, or '*' for all -->
+            <_ShinyWhisperAllowed>*</_ShinyWhisperAllowed>
+            <_ShinyWhisperAllowed Condition="'$(_ShinyWhisperPlatform)' == '' And '$(_ShinyWhisperOs)' != ''">;$(_ShinyWhisperOs)-$(_ShinyWhisperArch);</_ShinyWhisperAllowed>
+            <_ShinyWhisperAllowed Condition="'$(_ShinyWhisperPlatform)' == 'macos' And '$(_ShinyWhisperArch)' != ''">;macos-$(_ShinyWhisperArch);</_ShinyWhisperAllowed>
+            <_ShinyWhisperAllowed Condition="'$(_ShinyWhisperPlatform)' == 'macos' And '$(_ShinyWhisperArch)' == ''">;macos-arm64;macos-x64;</_ShinyWhisperAllowed>
+            <_ShinyWhisperAllowed Condition="'$(_ShinyWhisperPlatform)' == 'windows' And '$(_ShinyWhisperArch)' != ''">;win-$(_ShinyWhisperArch);</_ShinyWhisperAllowed>
+            <_ShinyWhisperAllowed Condition="'$(_ShinyWhisperPlatform)' == 'windows' And '$(_ShinyWhisperArch)' == ''">;win-x64;win-x86;win-arm64;</_ShinyWhisperAllowed>
+            <_ShinyWhisperAllowed Condition="'$(_ShinyWhisperPlatform)' == 'ios' Or '$(_ShinyWhisperPlatform)' == 'maccatalyst' Or '$(_ShinyWhisperPlatform)' == 'tvos' Or '$(_ShinyWhisperPlatform)' == 'android' Or '$(_ShinyWhisperPlatform)' == 'browser'">;</_ShinyWhisperAllowed>
+        </PropertyGroup>
+    </Target>
+
+    <!-- Build output (bin/): the app's own and its referenced projects' copy-to-output items. -->
+    <Target Name="_ShinyWhisperFilterOutputNatives"
+            AfterTargets="GetCopyToOutputDirectoryItems"
+            DependsOnTargets="_ShinyWhisperComputeAllowedNatives"
+            Condition="'$(ShinyWhisperFilterNatives)' != 'false'">
+        <ItemGroup Condition="'$(_ShinyWhisperAllowed)' != '*'">
+            <_ShinyWhisperOutputCandidate Include="@(_SourceItemsToCopyToOutputDirectory);@(_SourceItemsToCopyToOutputDirectoryAlways);@(_SourceItemsToCopyToOutputDirectoryIfDifferent)"
+                                          Condition="$([System.String]::Copy('%(FullPath)').ToLowerInvariant().Contains('whisper.net.runtime')) And ('%(Extension)' == '.dylib' Or '%(Extension)' == '.so' Or '%(Extension)' == '.dll')">
+                <ShinyWhisperFolder>$([System.IO.Path]::GetFileName($([System.IO.Path]::GetDirectoryName('%(FullPath)'))))</ShinyWhisperFolder>
+            </_ShinyWhisperOutputCandidate>
+            <_ShinyWhisperOutputDrop Include="@(_ShinyWhisperOutputCandidate)"
+                                     Condition="!$([System.String]::Copy('$(_ShinyWhisperAllowed)').Contains(';%(ShinyWhisperFolder);'))" />
+
+            <_SourceItemsToCopyToOutputDirectory Remove="@(_ShinyWhisperOutputDrop)" />
+            <_SourceItemsToCopyToOutputDirectoryAlways Remove="@(_ShinyWhisperOutputDrop)" />
+            <_SourceItemsToCopyToOutputDirectoryIfDifferent Remove="@(_ShinyWhisperOutputDrop)" />
+            <AllItemsFullPathWithTargetPath Remove="@(_ShinyWhisperOutputDrop)" />
+        </ItemGroup>
+    </Target>
+
+    <!-- Publish output, which is also what the Apple SDKs build the app bundle from. -->
+    <Target Name="_ShinyWhisperFilterPublishNatives"
+            AfterTargets="ComputeResolvedFilesToPublishList"
+            BeforeTargets="_ComputePublishLocation"
+            DependsOnTargets="_ShinyWhisperComputeAllowedNatives"
+            Condition="'$(ShinyWhisperFilterNatives)' != 'false'">
+        <ItemGroup>
+            <_ShinyWhisperPublishCandidate Include="@(ResolvedFileToPublish)"
+                                           Condition="$([System.String]::Copy('%(FullPath)').ToLowerInvariant().Contains('whisper.net.runtime')) And ('%(Extension)' == '.dylib' Or '%(Extension)' == '.so' Or '%(Extension)' == '.dll')">
+                <ShinyWhisperFolder>$([System.IO.Path]::GetFileName($([System.IO.Path]::GetDirectoryName('%(FullPath)'))))</ShinyWhisperFolder>
+            </_ShinyWhisperPublishCandidate>
+            <_ShinyWhisperPublishDrop Include="@(_ShinyWhisperPublishCandidate)"
+                                      Condition="'$(_ShinyWhisperAllowed)' != '*' And !$([System.String]::Copy('$(_ShinyWhisperAllowed)').Contains(';%(ShinyWhisperFolder);'))" />
+            <_ShinyWhisperPublishKeep Include="@(_ShinyWhisperPublishCandidate)" Exclude="@(_ShinyWhisperPublishDrop)" />
+
+            <ResolvedFileToPublish Remove="@(_ShinyWhisperPublishDrop)" />
+        </ItemGroup>
+
+        <!-- macOS app bundle: copy as plain files into MonoBundle/runtimes/<folder>/ instead of letting the
+             SDK treat them as native references (linked, install_name_tool'd and flattened into MonoBundle). -->
+        <ItemGroup Condition="'$(_ShinyWhisperPlatform)' == 'macos'">
+            <!-- Whisper.net.Runtime.Metal puts ggml-metal.metal in the bundle root, which breaks codesign; the
+                 macOS natives embed the Metal library (MTL : EMBED_LIBRARY = 1), so the file isn't needed. -->
+            <_ShinyWhisperMetalSource Include="@(ResolvedFileToPublish)"
+                                      Condition="'%(Filename)%(Extension)' == 'ggml-metal.metal' And $([System.String]::Copy('%(FullPath)').ToLowerInvariant().Contains('whisper.net.runtime'))" />
+            <ResolvedFileToPublish Remove="@(_ShinyWhisperMetalSource)" />
+
+            <ResolvedFileToPublish Remove="@(_ShinyWhisperPublishKeep)" />
+            <ResolvedFileToPublish Include="@(_ShinyWhisperPublishKeep)">
+                <PublishFolderType>Assembly</PublishFolderType>
+                <TargetPath>runtimes/%(_ShinyWhisperPublishKeep.ShinyWhisperFolder)/%(_ShinyWhisperPublishKeep.Filename)%(_ShinyWhisperPublishKeep.Extension)</TargetPath>
+                <RelativePath>runtimes/%(_ShinyWhisperPublishKeep.ShinyWhisperFolder)/%(_ShinyWhisperPublishKeep.Filename)%(_ShinyWhisperPublishKeep.Extension)</RelativePath>
+            </ResolvedFileToPublish>
+        </ItemGroup>
+    </Target>
+
+    <!--
+        macOS app heads: Whisper.net also carries an "__Internal" P/Invoke implementation for iOS, where
+        whisper.cpp is linked statically. The macOS SDK asks the native linker to keep every __Internal
+        symbol it finds (-u _whisper_...), but on macOS whisper.cpp ships as dylibs that Whisper.net
+        loads at runtime, so those symbols don't exist at link time and the link fails. Drop them.
+    -->
+    <Target Name="_ShinyWhisperIgnoreInternalSymbols"
+            AfterTargets="_LoadLinkerOutput"
+            DependsOnTargets="_ShinyWhisperComputeAllowedNatives"
+            Condition="'$(ShinyWhisperFilterNatives)' != 'false'">
+        <ItemGroup Condition="'$(_ShinyWhisperPlatform)' == 'macos'">
+            <_ShinyWhisperInternalSymbol Include="@(_ProcessedReferenceNativeSymbol)"
+                                         Condition="$([System.String]::Copy('%(Identity)').StartsWith('_whisper_'))" />
+            <_ProcessedReferenceNativeSymbol Remove="@(_ShinyWhisperInternalSymbol)" />
+        </ItemGroup>
+    </Target>
+</Project>

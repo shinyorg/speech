@@ -913,6 +913,12 @@ Notes:
   default), iOS, Mac Catalyst and Android. Add `Whisper.net.Runtime.Cuda` / `.Vulkan` / `.CoreML` /
   `.OpenVino` to the app for other accelerators, or `Whisper.net.Runtime.NoAvx` for x64 CPUs without
   AVX/AVX2/FMA/F16C.
+- **Each app gets only its own natives.** A `buildTransitive` targets file trims Whisper.net's natives to
+  the consuming project, including apps that get the package through a class library: a macOS app
+  gets only `macos-<arch>` (copied into `Contents/MonoBundle/runtimes/`, not linked), iOS / Mac
+  Catalyst / Android use Whisper.net's own static or per-ABI libraries, Windows gets `win-<arch>`, and
+  a plain .NET app gets its RID's natives, or every RID when none is set. Opt out with
+  `<ShinyWhisperFilterNatives>false</ShinyWhisperFilterNatives>`.
 - **Speech-to-text only.** There is no Whisper TTS.
 - **No partial results in live recognition.** Whisper is a batch model with a 30-second window. The
   provider runs voice activity detection over the mic stream and turns each speech→silence segment
