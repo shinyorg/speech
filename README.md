@@ -25,6 +25,7 @@ the AI conversation loop running in the browser. Source: [`samples/BlazorSample`
 | **Shiny.Speech.ElevenLabs** | ElevenLabs provider (STT + TTS) | net10.0 |
 | **Shiny.Speech.Typecast** | Typecast provider (TTS only, via the `typecast-csharp` SDK) | net10.0 |
 | **Shiny.Speech.Whisper** | On-device, offline STT and audio-file transcription with Whisper (whisper.cpp) on macOS, Windows, Linux (incl. Raspberry Pi), iOS and Android, plus a model catalog and downloader — no cloud account, no network, no OS recognizer | net10.0 |
+| **Shiny.Speech.Parakeet** | On-device, offline STT and transcription with NVIDIA Parakeet TDT (through sherpa-onnx) on macOS, Windows, Linux and Android: much faster than Whisper at the same accuracy, for push-to-talk dictation, in 25 European languages; model catalog and downloader | net10.0 |
 | **Shiny.AiConversation** | `IAiSessionManager` / `IAiSession`: persisted, streaming AI sessions with typed questions and context tracking (no audio dependency) | net10.0 |
 | **Shiny.AiConversation.Voice** | `IVoiceConversation`: push-to-talk, wake word, follow-up, interruption and sentence-streamed text-to-speech over Shiny.Speech | net10.0 |
 | **Shiny.AiConversation.Maui** | `AiChatView` (a Shiny.Maui.Controls `ChatView` bound to a session) and `AiMemoryView` | net10.0 (MAUI) |
@@ -259,6 +260,7 @@ if (stt.IsInputAnalysisSupported)
 | Cloud `ISpeechToTextService` (Azure / OpenAI / ElevenLabs / custom) | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Native `ISpeechToTextService` | ✅ | ✅ | ❌ | ❌ | n/a |
 | On-device `ISpeechToTextService` + file transcription (Whisper) | ✅ | ✅ | ✅ | ❌ | ✅ |
+| On-device `ISpeechToTextService` + transcription (Parakeet) | macOS only (no iOS runtime) | ✅ | ✅ | ❌ | ✅ |
 | `IAudioSource` (raw capture) | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `IAudioMonitor` (live monitor) | ✅ | ✅ | n/a | n/a | ✅ |
 
@@ -930,6 +932,53 @@ Notes:
   `AddLinuxWhisperSpeechToText(...)` with `AddWhisperSpeechToText(...)` and `using Shiny.Speech.Linux;`
   with `using Shiny.Speech.Whisper;` — the config properties are the same (`UseGpu` now defaults to
   true), and existing Linux model caches in `~/.local/share/shiny.speech/whisper` are reused.
+
+### Parakeet on-device (macOS, Windows, Linux, Android)
+
+**`Shiny.Speech.Parakeet`** runs NVIDIA's **Parakeet TDT 0.6B** locally through
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). Like Whisper it needs no cloud account, no network once
+the model is downloaded and no OS recognizer, but it is much faster at the same accuracy: on Apple silicon (CPU,
+4 threads) 34 seconds of speech decode in under a second, and the model loads in about one. That makes it the
+engine for **push to talk**: keep the audio while a key is held and transcribe it when it's let go.
+
+- **Models:** `ParakeetModels.TdtV3` (25 European languages, detected automatically, about 670 MB) and
+  `ParakeetModels.TdtV2English` (English only, slightly better at it). Both are sherpa-onnx's int8 exports, four
+  files each, pinned to a revision with every file's size and SHA-256. The weights are CC-BY-4.0: credit NVIDIA.
+- **Output** comes with punctuation and capitals.
+- **Memory:** about 2 GB while loaded, so `ParakeetRecognizerCache` lets the model go after
+  `ParakeetConfig.UnloadAfter` (10 minutes by default) and loads it again on the next use.
+- **Platforms:** sherpa-onnx ships natives for osx-arm64/x64, win-x64/arm64/x86, linux-x64/arm64 and
+  android-arm64/x64. There is no iOS runtime.
+
+```csharp
+using Shiny;
+using Shiny.Speech.Parakeet;
+
+// Push to talk and files (no microphone of its own):
+builder.Services.AddParakeetTranscriber(new ParakeetConfig
+{
+    Model = ParakeetModel.TdtV3,
+    AutoDownloadModel = false     // the app downloads the model from its own UI
+});
+
+// Or live recognition as an ISpeechToTextService (one result per utterance, split on pauses):
+builder.Services.AddParakeetSpeechToText(ParakeetModel.TdtV2English);
+```
+
+```csharp
+var model = ParakeetModels.GetRecommended(englishOnly: false);
+if (!store.IsDownloaded(model))                                   // IParakeetModelStore
+    await store.DownloadAsync(model, new Progress<ParakeetDownloadProgress>(p => Fraction = p.Fraction), ct);
+await cache.PrepareAsync();                                       // ParakeetRecognizerCache: load up front
+
+// The key went down: capture 16 kHz PCM. It came up:
+var result = await transcriber.TranscribePcm16Async(pcm, sampleRate: 16000, cancellationToken: ct);
+Console.WriteLine(result.Text);                                   // "Remember to buy milk."
+```
+
+**Bring your own downloader.** Put each of `model.Files` in `store.GetModelDirectory(model)` under its name
+(download `model.GetDownloadUri(file)`); a model counts as downloaded only when every file is there at its size.
+A model folder of your own goes in `ParakeetConfig.ModelPath`.
 
 ### Browser (Blazor WebAssembly)
 

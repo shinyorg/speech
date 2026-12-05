@@ -14,6 +14,7 @@
             "src/speech/Shiny.Speech.ElevenLabs/Shiny.Speech.ElevenLabs.csproj",
             "src/speech/Shiny.Speech.Typecast/Shiny.Speech.Typecast.csproj",
             "src/speech/Shiny.Speech.Whisper/Shiny.Speech.Whisper.csproj",
+            "src/speech/Shiny.Speech.Parakeet/Shiny.Speech.Parakeet.csproj",
             "src/aiconversation/Shiny.AiConversation/Shiny.AiConversation.csproj",
             "src/aiconversation/Shiny.AiConversation.AgUi/Shiny.AiConversation.AgUi.csproj",
             "src/aiconversation/Shiny.AiConversation.GithubCopilot/Shiny.AiConversation.GithubCopilot.csproj",

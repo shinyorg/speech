@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+    <PropertyGroup>
+        <!-- One base-TFM assembly for every OS: sherpa-onnx's managed API is plain .NET, and its native
+             libraries come from per-RID runtime packages (runtimes/<rid>/native) that the consuming app
+             picks for its own platform. -->
+        <TargetFramework>$(BaseTargetFramework)</TargetFramework>
+        <RootNamespace>Shiny.Speech.Parakeet</RootNamespace>
+        <Description>Shiny Speech Parakeet - on-device, offline speech-to-text and audio file transcription with NVIDIA Parakeet TDT (through sherpa-onnx) on macOS, Windows, Linux and Android, with a model catalog and downloader</Description>
+        <PackageTags>parakeet nvidia nemo sherpa-onnx onnx stt speech-to-text transcription dictation offline ondevice macos windows linux android shiny</PackageTags>
+    </PropertyGroup>
+
+    <ItemGroup>
+        <InternalsVisibleTo Include="Shiny.Speech.Tests" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <ProjectReference Include="..\Shiny.Speech.Cloud\Shiny.Speech.Cloud.csproj" />
+        <!-- The managed API, which depends on the native runtime packages for osx-arm64/x64,
+             win-x64/arm64/x86, linux-x64/arm64 and android-arm64/x64. There is no iOS runtime package. -->
+        <PackageReference Include="org.k2fsa.sherpa.onnx" />
+    </ItemGroup>
+</Project>

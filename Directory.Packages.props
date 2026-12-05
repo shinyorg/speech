@@ -29,6 +29,8 @@
              (macos-arm64 includes Metal), iOS, Mac Catalyst, Android. GPU runtimes are added by apps. -->
         <PackageVersion Include="Whisper.net" Version="1.9.1"/>
         <PackageVersion Include="Whisper.net.Runtime" Version="1.9.1"/>
+        <!-- NVIDIA Parakeet through sherpa-onnx (Shiny.Speech.Parakeet): managed API plus per-RID native runtimes (no iOS). -->
+        <PackageVersion Include="org.k2fsa.sherpa.onnx" Version="2.0.3"/>
     </ItemGroup>
     <ItemGroup>
         <PackageVersion Include="Shiny.Hosting.Maui" Version="5.2.3"/>
