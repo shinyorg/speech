@@ -6,8 +6,9 @@ using Shiny.Speech.Cloud;
 namespace Shiny.Speech.Parakeet;
 
 /// <summary>
-/// Speech-to-text provider that runs NVIDIA's Parakeet on the device through sherpa-onnx: no cloud account, no
-/// network, and no dependency on the OS recognizer. Runs on macOS, Windows, Linux and Android.
+/// Speech-to-text provider that runs NVIDIA's Parakeet on the device: no cloud account, no network, and no dependency
+/// on the OS recognizer. sherpa-onnx on macOS, Windows, Linux and Android; Core ML on the Neural Engine (through
+/// FluidAudio) on iOS and Mac Catalyst 17 or later.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -18,7 +19,7 @@ namespace Shiny.Speech.Parakeet;
 /// </para>
 /// <para>
 /// It is much faster than Whisper at the same accuracy: measured on Apple silicon (CPU, 4 threads), 34 seconds of
-/// speech decode in under a second. For push to talk, skip the pause splitting: keep the audio while the key is held
+/// speech decode in under a second, and Core ML on the Neural Engine is faster again. For push to talk, skip the pause splitting: keep the audio while the key is held
 /// and hand it to <see cref="IParakeetTranscriber"/> when it's let go.
 /// </para>
 /// </remarks>

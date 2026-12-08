@@ -31,8 +31,8 @@ public static class ParakeetSpeechServiceCollectionExtensions
 
     /// <summary>
     /// Registers on-device, offline speech-to-text (<see cref="ISpeechToTextService"/>) backed by Parakeet through
-    /// sherpa-onnx, plus everything <see cref="AddParakeetTranscriber"/> registers. Works on macOS, Windows, Linux and
-    /// Android, and doesn't need the OS recognizer.
+    /// sherpa-onnx (macOS, Windows, Linux and Android) or Core ML on the Neural Engine (iOS and Mac Catalyst 17 or later),
+    /// plus everything <see cref="AddParakeetTranscriber"/> registers. Doesn't need the OS recognizer.
     /// </summary>
     /// <remarks>
     /// Live recognition reads the microphone through <c>Shiny.Audio.IAudioSource</c> (on Linux call

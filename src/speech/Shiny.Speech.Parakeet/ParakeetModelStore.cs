@@ -8,11 +8,14 @@ namespace Shiny.Speech.Parakeet;
 
 /// <summary>
 /// Default <see cref="IParakeetModelStore"/>: a folder per model, its files downloaded over HTTPS with progress and
-/// checked by size and SHA-256.
+/// checked by size and SHA-256. On iOS a downloaded model is kept out of iCloud backup (it can be downloaded again).
 /// </summary>
-public class ParakeetModelStore : IParakeetModelStore
+public partial class ParakeetModelStore : IParakeetModelStore
 {
-    /// <summary>The files a model folder you supply yourself (<see cref="ParakeetConfig.ModelPath"/>) must hold.</summary>
+    /// <summary>
+    /// The files a sherpa-onnx model folder you supply yourself (<see cref="ParakeetConfig.ModelPath"/>) must hold. On
+    /// iOS and Mac Catalyst the folder holds a Core ML build instead: see <see cref="ParakeetModelInfo.RequiredEntries"/>.
+    /// </summary>
     public static readonly IReadOnlyList<string> RequiredFiles = ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"];
 
     // Downloads of the same model within this process share one lock; another process racing on the same folder is
@@ -38,7 +41,7 @@ public class ParakeetModelStore : IParakeetModelStore
     /// <summary>
     /// The per-OS default folder: <c>~/Library/Application Support/shiny.speech/parakeet</c> on macOS,
     /// <c>%LOCALAPPDATA%\shiny.speech\parakeet</c> on Windows, <c>$XDG_DATA_HOME/shiny.speech/parakeet</c> (falling back
-    /// to <c>~/.local/share/...</c>) on Linux, and the app's private data folder on Android.
+    /// to <c>~/.local/share/...</c>) on Linux, and the app's private data folder on Android, iOS and Mac Catalyst.
     /// </summary>
     public static string DefaultModelDirectory => GetDefaultModelDirectory(
         CurrentHostOs,
@@ -112,12 +115,14 @@ public class ParakeetModelStore : IParakeetModelStore
             foreach (var file in model.Files.Where(f => !Done(f)))
             {
                 var before = done;
-                var fileProgress = new Progress<long>(bytes => progress?.Report(new ParakeetDownloadProgress(before + bytes, total, file.Name)));
+                // Reported in step, not posted like Progress<T>: a late report must not land after the final one.
+                var fileProgress = new InlineProgress<long>(bytes => progress?.Report(new ParakeetDownloadProgress(before + bytes, total, file.Name)));
                 await this.DownloadFileAsync(model.GetDownloadUri(file), Path.Combine(directory, file.Name), file, progress == null ? null : fileProgress, cancellationToken).ConfigureAwait(false);
                 done += file.SizeBytes;
                 progress?.Report(new ParakeetDownloadProgress(done, total, file.Name));
             }
 
+            this.OnDownloaded(directory);
             this.logger.LogInformation("Parakeet model {Model} is in {Directory}", model.DisplayName, directory);
             return directory;
         }
@@ -133,6 +138,8 @@ public class ParakeetModelStore : IParakeetModelStore
         var temp = $"{path}.{Environment.ProcessId}.tmp";
         try
         {
+            // A Core ML model's files sit in folders of their own (Encoder.mlmodelc/weights/weight.bin).
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             using var request = new HttpRequestMessage(HttpMethod.Get, uri);
             var token = Environment.GetEnvironmentVariable("HF_TOKEN");
             if (uri.Host.EndsWith("huggingface.co", StringComparison.OrdinalIgnoreCase) && !String.IsNullOrWhiteSpace(token))
@@ -216,7 +223,7 @@ public class ParakeetModelStore : IParakeetModelStore
     {
         if (this.config.ModelPath is { } own)
         {
-            var missing = RequiredFiles.Where(f => !File.Exists(Path.Combine(own, f))).ToList();
+            var missing = ParakeetModels.Get(this.config.Model).RequiredEntries.Where(f => !Path.Exists(Path.Combine(own, f))).ToList();
             if (missing.Count > 0)
                 throw new FileNotFoundException($"The Parakeet model folder '{own}' is missing {String.Join(", ", missing)}.", own);
             return own;
@@ -239,6 +246,9 @@ public class ParakeetModelStore : IParakeetModelStore
         return await this.DownloadAsync(model, progress, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>A model finished downloading into its folder (iOS: keeps it out of iCloud backup).</summary>
+    partial void OnDownloaded(string directory);
+
     static void TryDelete(string path)
     {
         try
@@ -250,4 +260,10 @@ public class ParakeetModelStore : IParakeetModelStore
             // best effort
         }
     }
+}
+
+/// <summary>An <see cref="IProgress{T}"/> that runs its handler on the reporting thread, in order.</summary>
+sealed class InlineProgress<T>(Action<T> handler) : IProgress<T>
+{
+    public void Report(T value) => handler(value);
 }

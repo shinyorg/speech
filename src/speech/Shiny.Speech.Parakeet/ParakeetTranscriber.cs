@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -35,7 +34,7 @@ public class ParakeetTranscriber : IParakeetTranscriber
 
     public async Task<ParakeetTranscription> TranscribeSamplesAsync(ReadOnlyMemory<float> samples, int sampleRate = ParakeetAudio.SampleRate, CancellationToken cancellationToken = default)
     {
-        // The model reads 16 kHz; resampled here rather than by sherpa-onnx, which logs every time it does.
+        // The model reads 16 kHz; resampled here, the same for both runtimes (sherpa-onnx would log every time it did).
         var audio = sampleRate == ParakeetAudio.SampleRate ? samples.ToArray() : ParakeetAudio.Resample(samples.ToArray(), sampleRate, ParakeetAudio.SampleRate);
         var duration = TimeSpan.FromSeconds((double)audio.Length / ParakeetAudio.SampleRate);
         if (audio.Length == 0)
@@ -43,18 +42,10 @@ public class ParakeetTranscriber : IParakeetTranscriber
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(this.config.TranscriptionTimeout);
-        var stopwatch = new Stopwatch();
-        var text = await this.models.UseAsync(recognizer =>
-        {
-            stopwatch.Start();
-            using var stream = recognizer.CreateStream();
-            stream.AcceptWaveform(ParakeetAudio.SampleRate, audio);
-            recognizer.Decode(stream);
-            stopwatch.Stop();
-            return ParakeetText.Clean(stream.Result.Text);
-        }, timeout.Token).ConfigureAwait(false);
+        var (raw, elapsed) = await this.models.TranscribeAsync(audio, timeout.Token).ConfigureAwait(false);
+        var text = ParakeetText.Clean(raw);
 
-        this.logger.LogDebug("Transcribed {Duration} of audio in {Elapsed}", duration, stopwatch.Elapsed);
-        return new ParakeetTranscription(text, duration, stopwatch.Elapsed);
+        this.logger.LogDebug("Transcribed {Duration} of audio in {Elapsed}", duration, elapsed);
+        return new ParakeetTranscription(text, duration, elapsed);
     }
 }

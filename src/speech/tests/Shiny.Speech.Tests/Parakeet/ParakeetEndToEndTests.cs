@@ -56,6 +56,22 @@ public class ParakeetEndToEndTests
         await Assert.That(again.HasSpeech).IsTrue();
     }
 
+    [Test]
+    public async Task AQuickTapIsNotAnError()
+    {
+        Skip.Unless(Enabled, "Set SHINY_PARAKEET_E2E=1 to load Parakeet.");
+        var config = new ParakeetConfig { ModelPath = Environment.GetEnvironmentVariable("SHINY_PARAKEET_MODEL") };
+        await using var services = new ServiceCollection().AddLogging().AddParakeetTranscriber(config).BuildServiceProvider();
+        var transcriber = services.GetRequiredService<IParakeetTranscriber>();
+
+        // A push-to-talk key let go almost at once: the Core ML runtime refuses under 0.3 s unless padded.
+        foreach (var ms in new[] { 20, 100, 250 })
+        {
+            var result = await transcriber.TranscribeSamplesAsync(new float[16 * ms]);
+            await Assert.That(result.HasSpeech).IsFalse();
+        }
+    }
+
     static string? Say(string text)
     {
         if (!OperatingSystem.IsMacOS())

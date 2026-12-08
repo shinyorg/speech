@@ -25,7 +25,7 @@ the AI conversation loop running in the browser. Source: [`samples/BlazorSample`
 | **Shiny.Speech.ElevenLabs** | ElevenLabs provider (STT + TTS) | net10.0 |
 | **Shiny.Speech.Typecast** | Typecast provider (TTS only, via the `typecast-csharp` SDK) | net10.0 |
 | **Shiny.Speech.Whisper** | On-device, offline STT and audio-file transcription with Whisper (whisper.cpp) on macOS, Windows, Linux (incl. Raspberry Pi), iOS and Android, plus a model catalog and downloader — no cloud account, no network, no OS recognizer | net10.0 |
-| **Shiny.Speech.Parakeet** | On-device, offline STT and transcription with NVIDIA Parakeet TDT (through sherpa-onnx) on macOS, Windows, Linux and Android: much faster than Whisper at the same accuracy, for push-to-talk dictation, in 25 European languages; model catalog and downloader | net10.0 |
+| **Shiny.Speech.Parakeet** | On-device, offline STT and transcription with NVIDIA Parakeet TDT: sherpa-onnx on macOS, Windows, Linux and Android, Core ML on the Neural Engine on iOS and Mac Catalyst. Much faster than Whisper at the same accuracy, for push-to-talk dictation, in 25 European languages; model catalog and downloader | net10.0, net10.0-ios, net10.0-maccatalyst |
 | **Shiny.AiConversation** | `IAiSessionManager` / `IAiSession`: persisted, streaming AI sessions with typed questions and context tracking (no audio dependency) | net10.0 |
 | **Shiny.AiConversation.Voice** | `IVoiceConversation`: push-to-talk, wake word, follow-up, interruption and sentence-streamed text-to-speech over Shiny.Speech | net10.0 |
 | **Shiny.AiConversation.Maui** | `AiChatView` (a Shiny.Maui.Controls `ChatView` bound to a session) and `AiMemoryView` | net10.0 (MAUI) |
@@ -260,7 +260,7 @@ if (stt.IsInputAnalysisSupported)
 | Cloud `ISpeechToTextService` (Azure / OpenAI / ElevenLabs / custom) | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Native `ISpeechToTextService` | ✅ | ✅ | ❌ | ❌ | n/a |
 | On-device `ISpeechToTextService` + file transcription (Whisper) | ✅ | ✅ | ✅ | ❌ | ✅ |
-| On-device `ISpeechToTextService` + transcription (Parakeet) | macOS only (no iOS runtime) | ✅ | ✅ | ❌ | ✅ |
+| On-device `ISpeechToTextService` + transcription (Parakeet) | ✅ (iOS / Mac Catalyst 17+: Core ML) | ✅ | ✅ | ❌ | ✅ |
 | `IAudioSource` (raw capture) | ✅ | ✅ | ✅ | ✅ | ✅ |
 | `IAudioMonitor` (live monitor) | ✅ | ✅ | n/a | n/a | ✅ |
 
@@ -933,22 +933,46 @@ Notes:
   with `using Shiny.Speech.Whisper;` — the config properties are the same (`UseGpu` now defaults to
   true), and existing Linux model caches in `~/.local/share/shiny.speech/whisper` are reused.
 
-### Parakeet on-device (macOS, Windows, Linux, Android)
+### Parakeet on-device (macOS, Windows, Linux, Android, iOS, Mac Catalyst)
 
-**`Shiny.Speech.Parakeet`** runs NVIDIA's **Parakeet TDT 0.6B** locally through
-[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). Like Whisper it needs no cloud account, no network once
-the model is downloaded and no OS recognizer, but it is much faster at the same accuracy: on Apple silicon (CPU,
-4 threads) 34 seconds of speech decode in under a second, and the model loads in about one. That makes it the
-engine for **push to talk**: keep the audio while a key is held and transcribe it when it's let go.
+**`Shiny.Speech.Parakeet`** runs NVIDIA's **Parakeet TDT 0.6B** locally: through
+[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) on macOS, Windows, Linux and Android, and through Core ML on the
+Neural Engine ([FluidAudio](https://github.com/FluidInference/FluidAudio)) on iOS and Mac Catalyst. Like Whisper it
+needs no cloud account, no network once the model is downloaded and no OS recognizer, but it is much faster at the
+same accuracy: on Apple silicon (CPU, 4 threads) 34 seconds of speech decode in under a second, and the model loads in
+about one. That makes it the engine for **push to talk**: keep the audio while a key is held and transcribe it when
+it's let go.
 
-- **Models:** `ParakeetModels.TdtV3` (25 European languages, detected automatically, about 670 MB) and
-  `ParakeetModels.TdtV2English` (English only, slightly better at it). Both are sherpa-onnx's int8 exports, four
-  files each, pinned to a revision with every file's size and SHA-256. The weights are CC-BY-4.0: credit NVIDIA.
+- **Models:** `ParakeetModels.TdtV3` (25 European languages, detected automatically) and
+  `ParakeetModels.TdtV2English` (English only, slightly better at it) everywhere. On macOS, Windows, Linux and
+  Android they are sherpa-onnx's int8 exports (about 670 MB, four files); on iOS and Mac Catalyst the same names are
+  Core ML builds (about 480 MB, a folder of `*.mlmodelc` bundles). Every model is pinned to a revision with each
+  file's size and SHA-256. The weights are CC-BY-4.0: credit NVIDIA.
+- **iOS and Mac Catalyst also offer** `ParakeetModels.Ultra` (more accurate than v3 in every language, same speed,
+  about 630 MB), `ParakeetModels.Redux` (the smallest, about 220 MB, iOS 18+) and `ParakeetModels.Phonon2English`
+  (English only, the fastest, iOS 18+). `ParakeetModels.All` lists only the models this device can run;
+  `model.IsSupported` and `model.MinimumIosVersion` say why one is missing.
 - **Output** comes with punctuation and capitals.
-- **Memory:** about 2 GB while loaded, so `ParakeetRecognizerCache` lets the model go after
+- **Memory:** sherpa-onnx takes about 2 GB while loaded, so `ParakeetRecognizerCache` lets the model go after
   `ParakeetConfig.UnloadAfter` (10 minutes by default) and loads it again on the next use.
 - **Platforms:** sherpa-onnx ships natives for osx-arm64/x64, win-x64/arm64/x86, linux-x64/arm64 and
-  android-arm64/x64. There is no iOS runtime.
+  android-arm64/x64. iOS and Mac Catalyst need **17.0 or later** (FluidAudio's minimum).
+
+#### iOS and Mac Catalyst (Core ML)
+
+The `-ios` and `-maccatalyst` builds run the model's Core ML build on the Neural Engine. The package carries
+`ShinyParakeetNative.framework` (FluidAudio's speech-to-text behind a small C API, about 3.8 MB on a device), which
+the app links and embeds on its own: there is nothing to add to the app project except a 17.0 deployment target.
+
+- **Same API, same downloader:** `IParakeetModelStore` downloads, verifies and deletes Core ML models exactly as it
+  does the sherpa-onnx ones, with progress, `AutoDownloadModel = false` and `ModelPath` all working. Downloaded
+  models are kept out of iCloud backup.
+- **First load is slow, later loads are not:** Core ML compiles the model for the device the first time (measured on
+  an Apple silicon Mac: 8 to 12 s for v3, v2 and Ultra, about a minute for Phonon-2, about **7 minutes for Redux**),
+  then reloads in a fraction of a second. Offer Redux only where its small download matters more than that wait. Call
+  `ParakeetRecognizerCache.PrepareAsync()` early, e.g. when the user turns dictation on.
+- **Speed:** on Mac Catalyst (Apple silicon), 2.5 s of speech transcribes in about 40 ms with v3.
+- `Threads` and `Provider` are sherpa-onnx settings and are ignored here.
 
 ```csharp
 using Shiny;
@@ -976,9 +1000,15 @@ var result = await transcriber.TranscribePcm16Async(pcm, sampleRate: 16000, canc
 Console.WriteLine(result.Text);                                   // "Remember to buy milk."
 ```
 
-**Bring your own downloader.** Put each of `model.Files` in `store.GetModelDirectory(model)` under its name
-(download `model.GetDownloadUri(file)`); a model counts as downloaded only when every file is there at its size.
-A model folder of your own goes in `ParakeetConfig.ModelPath`.
+**Bring your own downloader.** Put each of `model.Files` in `store.GetModelDirectory(model)` at its path (`Name`
+may contain folders on iOS, e.g. `Encoder.mlmodelc/weights/weight.bin`; download `model.GetDownloadUri(file)`); a
+model counts as downloaded only when every file is there at its size. A model folder of your own goes in
+`ParakeetConfig.ModelPath`, holding `model.RequiredEntries`.
+
+**Building the native framework.** `native/build-parakeet.sh` (macOS, Xcode 26 or later) builds
+`ShinyParakeetNative.xcframework.zip` into `src/speech/Shiny.Speech.Parakeet/native/` from the Swift package in
+`native/ShinyParakeetNative` (FluidAudio pinned to an exact version, speech-to-text only). CI builds it in the
+workflow's `native` job; a Release build of the library fails without it.
 
 ### Browser (Blazor WebAssembly)
 

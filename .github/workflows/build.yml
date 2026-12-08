@@ -19,7 +19,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Shiny.Speech.Parakeet's iOS / Mac Catalyst builds link ShinyParakeetNative (FluidAudio's Core ML Parakeet, in
+  # Swift), which only builds on macOS. Built here and handed to the Windows build as a zip (symlinks kept).
+  native:
+    runs-on: macos-latest
+
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v7
+
+    - name: Select Xcode
+      uses: maxim-lobanov/setup-xcode@v1
+      with:
+        xcode-version: latest-stable   # 26 or later: Swift 6.2 package traits
+
+    - name: Build ShinyParakeetNative.xcframework
+      run: native/build-parakeet.sh
+
+    - name: Post native artifact
+      uses: actions/upload-artifact@v7
+      with:
+        name: parakeet-native
+        path: src/speech/Shiny.Speech.Parakeet/native/ShinyParakeetNative.xcframework.zip
+        if-no-files-found: error
+
   build:
+    needs: native
+
     permissions:
       id-token: write   # required for NuGet trusted publishing (OIDC)
       contents: read
@@ -35,6 +61,12 @@ jobs:
       with:
           dotnet-version: '10.0.x'
           workloads: maui, macos, wasm-tools
+
+    - name: Fetch native artifact
+      uses: actions/download-artifact@v7
+      with:
+        name: parakeet-native
+        path: src/speech/Shiny.Speech.Parakeet/native
 
     - name: Version from tag
       id: version

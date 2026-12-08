@@ -6,19 +6,25 @@ namespace Shiny.Speech.Parakeet;
 /// </summary>
 public record ParakeetConfig
 {
-    /// <summary>Which model to run. Default: <see cref="ParakeetModel.TdtV3"/> (25 languages).</summary>
+    /// <summary>
+    /// Which model to run. Default: <see cref="ParakeetModel.TdtV3"/> (25 languages). <see cref="ParakeetModel.Ultra"/>,
+    /// <see cref="ParakeetModel.Redux"/> and <see cref="ParakeetModel.Phonon2English"/> are iOS and Mac Catalyst only.
+    /// </summary>
     public ParakeetModel Model { get; set; } = ParakeetModel.TdtV3;
 
     /// <summary>
-    /// Folder holding a model's files you supplied yourself (<c>encoder.int8.onnx</c>, <c>decoder.int8.onnx</c>,
-    /// <c>joiner.int8.onnx</c>, <c>tokens.txt</c>). Leave null to use the catalog model under <see cref="ModelDirectory"/>.
+    /// Folder holding a model's files you supplied yourself: on macOS, Windows, Linux and Android sherpa-onnx's
+    /// <c>encoder.int8.onnx</c>, <c>decoder.int8.onnx</c>, <c>joiner.int8.onnx</c> and <c>tokens.txt</c>; on iOS and Mac
+    /// Catalyst the Core ML bundles and vocabulary of <see cref="Model"/> (see <see cref="ParakeetModelInfo.RequiredEntries"/>).
+    /// Leave null to use the catalog model under <see cref="ModelDirectory"/>.
     /// </summary>
     public string? ModelPath { get; set; }
 
     /// <summary>
     /// Where downloaded models are kept, a folder per model. Default: <see cref="ParakeetModelStore.DefaultModelDirectory"/>
     /// (<c>~/Library/Application Support/shiny.speech/parakeet</c> on macOS, <c>%LOCALAPPDATA%\shiny.speech\parakeet</c>
-    /// on Windows, <c>$XDG_DATA_HOME/shiny.speech/parakeet</c> on Linux, the app's private folder on Android).
+    /// on Windows, <c>$XDG_DATA_HOME/shiny.speech/parakeet</c> on Linux, the app's private folder on Android, iOS and Mac
+    /// Catalyst).
     /// </summary>
     public string? ModelDirectory { get; set; }
 
@@ -29,20 +35,22 @@ public record ParakeetConfig
     public bool AutoDownloadModel { get; set; } = true;
 
     /// <summary>
-    /// Inference threads. Default: 4, or fewer on a machine with fewer cores: measured on Apple silicon, more threads
-    /// than that is slower, not faster.
+    /// sherpa-onnx inference threads. Default: 4, or fewer on a machine with fewer cores: measured on Apple silicon, more
+    /// threads than that is slower, not faster. Not used on iOS and Mac Catalyst (Core ML schedules its own work).
     /// </summary>
     public int? Threads { get; set; }
 
     /// <summary>
-    /// onnxruntime's execution provider. Default: <c>"cpu"</c>. <c>"coreml"</c> is accepted but was slower and used far
-    /// more memory than the CPU when measured on Apple silicon.
+    /// sherpa-onnx's onnxruntime execution provider. Default: <c>"cpu"</c>. <c>"coreml"</c> is accepted but was slower and
+    /// used far more memory than the CPU when measured on Apple silicon. Not used on iOS and Mac Catalyst, which run the
+    /// model's own Core ML build on the Neural Engine.
     /// </summary>
     public string Provider { get; set; } = "cpu";
 
     /// <summary>
-    /// Let the loaded model go after it has been idle this long: it takes about two gigabytes of memory while
-    /// loaded, and reloads in about a second. Null keeps it loaded. Default: 10 minutes.
+    /// Let the loaded model go after it has been idle this long: with sherpa-onnx it takes about two gigabytes of memory
+    /// while loaded and reloads in about a second; with Core ML it reloads in a fraction of a second once its first load
+    /// (several seconds, while Core ML compiles it for the device) is done. Null keeps it loaded. Default: 10 minutes.
     /// </summary>
     public TimeSpan? UnloadAfter { get; set; } = TimeSpan.FromMinutes(10);
 

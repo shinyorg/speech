@@ -1,15 +1,17 @@
 namespace Shiny.Speech.Parakeet;
 
 /// <summary>
-/// The catalog of Parakeet models: sherpa-onnx's int8 exports on Hugging Face, pinned to a revision, with every
-/// file's exact size and SHA-256 so a download can be checked before it's used.
+/// The catalog of Parakeet models on Hugging Face, pinned to a revision, with every file's exact size and SHA-256 so a
+/// download can be checked before it's used. On macOS, Windows, Linux and Android these are sherpa-onnx's int8 exports;
+/// on iOS and Mac Catalyst they are Core ML builds, and <see cref="Ultra"/>, <see cref="Redux"/> and
+/// <see cref="Phonon2English"/> are offered as well.
 /// </summary>
 public static class ParakeetModels
 {
     const string License = "CC-BY-4.0";
 
-    /// <summary>Parakeet TDT 0.6B v3, int8: 25 European languages, about 670 MB.</summary>
-    public static readonly ParakeetModelInfo TdtV3 = new(
+    /// <summary>sherpa-onnx's Parakeet TDT 0.6B v3, int8: 25 European languages, about 670 MB.</summary>
+    internal static readonly ParakeetModelInfo SherpaTdtV3 = new(
         ParakeetModel.TdtV3,
         "Parakeet v3 (25 languages)",
         "parakeet-tdt-0.6b-v3-int8",
@@ -24,8 +26,8 @@ public static class ParakeetModels
         License
     );
 
-    /// <summary>Parakeet TDT 0.6B v2, int8: English only, about 660 MB.</summary>
-    public static readonly ParakeetModelInfo TdtV2English = new(
+    /// <summary>sherpa-onnx's Parakeet TDT 0.6B v2, int8: English only, about 660 MB.</summary>
+    internal static readonly ParakeetModelInfo SherpaTdtV2English = new(
         ParakeetModel.TdtV2English,
         "Parakeet v2 (English)",
         "parakeet-tdt-0.6b-v2-int8",
@@ -40,10 +42,51 @@ public static class ParakeetModels
         License
     );
 
-    /// <summary>Every model, the recommended one first.</summary>
-    public static IReadOnlyList<ParakeetModelInfo> All { get; } = [TdtV3, TdtV2English];
+#if PARAKEET_COREML
+    /// <summary>Parakeet TDT 0.6B v3: 25 European languages. On iOS and Mac Catalyst the Core ML build (about 480 MB), elsewhere sherpa-onnx's int8 export (about 670 MB).</summary>
+    public static readonly ParakeetModelInfo TdtV3 = ParakeetCoreMLCatalog.TdtV3;
 
-    public static ParakeetModelInfo Get(ParakeetModel model) => All.First(m => m.Model == model);
+    /// <summary>Parakeet TDT 0.6B v2: English only. On iOS and Mac Catalyst the Core ML build (about 465 MB), elsewhere sherpa-onnx's int8 export (about 660 MB).</summary>
+    public static readonly ParakeetModelInfo TdtV2English = ParakeetCoreMLCatalog.TdtV2English;
+#else
+    /// <summary>Parakeet TDT 0.6B v3: 25 European languages. On iOS and Mac Catalyst the Core ML build (about 480 MB), elsewhere sherpa-onnx's int8 export (about 670 MB).</summary>
+    public static readonly ParakeetModelInfo TdtV3 = SherpaTdtV3;
+
+    /// <summary>Parakeet TDT 0.6B v2: English only. On iOS and Mac Catalyst the Core ML build (about 465 MB), elsewhere sherpa-onnx's int8 export (about 660 MB).</summary>
+    public static readonly ParakeetModelInfo TdtV2English = SherpaTdtV2English;
+#endif
+
+    /// <summary>
+    /// Parakeet Ultra (iOS and Mac Catalyst only): more accurate than v3 in every language at the same speed. 25
+    /// languages, about 630 MB. Elsewhere <see cref="ParakeetModelInfo.IsSupported"/> is false.
+    /// </summary>
+    public static readonly ParakeetModelInfo Ultra = ParakeetCoreMLCatalog.Ultra;
+
+    /// <summary>
+    /// Parakeet Redux (iOS and Mac Catalyst 18 or later): the smallest download, about 220 MB, for 25 languages. Its
+    /// first load compiles for several minutes.
+    /// </summary>
+    public static readonly ParakeetModelInfo Redux = ParakeetCoreMLCatalog.Redux;
+
+    /// <summary>Phonon-2 (iOS and Mac Catalyst 18 or later): English only, the fastest model, about 380 MB.</summary>
+    public static readonly ParakeetModelInfo Phonon2English = ParakeetCoreMLCatalog.Phonon2English;
+
+    /// <summary>Every model this platform has, whether or not this OS version can load it.</summary>
+    internal static IReadOnlyList<ParakeetModelInfo> Catalog { get; } = ParakeetPlatform.Runtime == ParakeetRuntime.CoreML
+        ? [TdtV3, TdtV2English, Ultra, Redux, Phonon2English]
+        : [TdtV3, TdtV2English];
+
+    /// <summary>
+    /// Every model that runs on this device, the default first: v3 and v2 everywhere, plus Ultra, and on iOS 18 or
+    /// later Redux and Phonon-2, on iOS and Mac Catalyst.
+    /// </summary>
+    public static IReadOnlyList<ParakeetModelInfo> All { get; } = Catalog.Where(m => m.IsSupported).ToList();
+
+    /// <summary>A model by name, as this platform runs it.</summary>
+    /// <exception cref="PlatformNotSupportedException">A Core ML-only model (Ultra, Redux, Phonon-2) on a platform without Core ML.</exception>
+    public static ParakeetModelInfo Get(ParakeetModel model)
+        => Catalog.FirstOrDefault(m => m.Model == model)
+        ?? throw new PlatformNotSupportedException($"Parakeet model {model} is a Core ML model: it runs on iOS and Mac Catalyst only.");
 
     /// <summary>The model to suggest: v2 for someone who only needs English (it's a little better at it), else v3.</summary>
     public static ParakeetModelInfo GetRecommended(bool englishOnly) => englishOnly ? TdtV2English : TdtV3;

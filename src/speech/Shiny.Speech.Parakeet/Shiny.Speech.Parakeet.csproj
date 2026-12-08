@@ -1,12 +1,23 @@
 <Project Sdk="Microsoft.NET.Sdk">
     <PropertyGroup>
-        <!-- One base-TFM assembly for every OS: sherpa-onnx's managed API is plain .NET, and its native
-             libraries come from per-RID runtime packages (runtimes/<rid>/native) that the consuming app
-             picks for its own platform. -->
-        <TargetFramework>$(BaseTargetFramework)</TargetFramework>
+        <!-- Base TFM (macOS, Windows, Linux, Android): sherpa-onnx, whose managed API is plain .NET and whose native
+             libraries come from per-RID runtime packages that the consuming app picks for its own platform.
+             iOS and Mac Catalyst (no sherpa-onnx runtime there): Core ML through FluidAudio, on the Neural Engine,
+             from ShinyParakeetNative.xcframework.zip (native/build-parakeet.sh). -->
+        <TargetFrameworks>$(BaseTargetFramework);$(BaseTargetFramework)-ios;$(BaseTargetFramework)-maccatalyst</TargetFrameworks>
         <RootNamespace>Shiny.Speech.Parakeet</RootNamespace>
-        <Description>Shiny Speech Parakeet - on-device, offline speech-to-text and audio file transcription with NVIDIA Parakeet TDT (through sherpa-onnx) on macOS, Windows, Linux and Android, with a model catalog and downloader</Description>
-        <PackageTags>parakeet nvidia nemo sherpa-onnx onnx stt speech-to-text transcription dictation offline ondevice macos windows linux android shiny</PackageTags>
+        <Description>Shiny Speech Parakeet - on-device, offline speech-to-text and audio file transcription with NVIDIA Parakeet TDT: sherpa-onnx on macOS, Windows, Linux and Android, Core ML on the Neural Engine (FluidAudio) on iOS and Mac Catalyst, with a model catalog and downloader</Description>
+        <PackageTags>parakeet nvidia nemo sherpa-onnx onnx coreml fluidaudio stt speech-to-text transcription dictation offline ondevice macos windows linux android ios maccatalyst shiny</PackageTags>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    </PropertyGroup>
+
+    <PropertyGroup>
+        <_ParakeetPlatform>$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)'))</_ParakeetPlatform>
+        <ParakeetCoreML Condition="'$(_ParakeetPlatform)' == 'ios' Or '$(_ParakeetPlatform)' == 'maccatalyst'">true</ParakeetCoreML>
+        <DefineConstants Condition="'$(ParakeetCoreML)' == 'true'">$(DefineConstants);PARAKEET_COREML</DefineConstants>
+        <!-- FluidAudio's minimum. -->
+        <SupportedOSPlatformVersion Condition="'$(ParakeetCoreML)' == 'true'">17.0</SupportedOSPlatformVersion>
+        <ParakeetNativeFramework>$(MSBuildThisFileDirectory)native\ShinyParakeetNative.xcframework.zip</ParakeetNativeFramework>
     </PropertyGroup>
 
     <ItemGroup>
@@ -15,8 +26,47 @@
 
     <ItemGroup>
         <ProjectReference Include="..\Shiny.Speech.Cloud\Shiny.Speech.Cloud.csproj" />
+    </ItemGroup>
+
+    <ItemGroup Condition="'$(ParakeetCoreML)' != 'true'">
+        <Compile Remove="**\*.Apple.cs" />
         <!-- The managed API, which depends on the native runtime packages for osx-arm64/x64,
              win-x64/arm64/x86, linux-x64/arm64 and android-arm64/x64. There is no iOS runtime package. -->
         <PackageReference Include="org.k2fsa.sherpa.onnx" />
     </ItemGroup>
+
+    <ItemGroup Condition="'$(ParakeetCoreML)' == 'true'">
+        <Compile Remove="**\*.Sherpa.cs" />
+        <!-- A dynamic framework (FluidAudio's speech-to-text, about 3.8 MB on a device), packed with this assembly and
+             linked into the app. -->
+        <NativeReference Include="$(ParakeetNativeFramework)" Kind="Framework" Condition="Exists('$(ParakeetNativeFramework)')" />
+    </ItemGroup>
+
+    <ItemGroup>
+        <!-- FluidAudio (Apache-2.0) and fastcluster (BSD-2) are linked into the iOS / Mac Catalyst framework. -->
+        <None Include="..\..\..\native\THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="\" Visible="false" />
+    </ItemGroup>
+
+    <!-- The Apple SDK bundles a library's NativeReference items beside the assembly (Shiny.Speech.Parakeet.resources.zip,
+         which apps referencing it link and embed, and which the nupkg carries) only for binding projects, and its own
+         target also resolves the references as an app would. So call its packaging task directly. -->
+    <Target Name="_ParakeetBundleNativeFramework" AfterTargets="CoreCompile" Condition="'$(ParakeetCoreML)' == 'true' And Exists('$(ParakeetNativeFramework)')"
+            Inputs="$(MSBuildProjectFullPath);@(NativeReference)" Outputs="$(OutputPath)$(AssemblyName).resources.stamp">
+        <CreateBindingResourcePackage
+            NativeReferences="@(NativeReference)"
+            BindingResourcePath="$(OutputPath)$(AssemblyName).resources"
+            Compress="auto"
+            IntermediateOutputPath="$(IntermediateOutputPath)" />
+        <Touch AlwaysCreate="true" Files="$(OutputPath)$(AssemblyName).resources.stamp" />
+        <ItemGroup>
+            <FileWrites Include="$(OutputPath)$(AssemblyName).resources.stamp;$(OutputPath)$(AssemblyName).resources.zip" />
+        </ItemGroup>
+    </Target>
+
+    <!-- The zipped xcframework is built on macOS (native/build-parakeet.sh; CI's native job). A release build without it would
+         ship an iOS / Mac Catalyst assembly that can't load a model, so that's an error; elsewhere a warning. -->
+    <Target Name="_ParakeetCheckNativeFramework" BeforeTargets="BeforeBuild" Condition="'$(ParakeetCoreML)' == 'true' And !Exists('$(ParakeetNativeFramework)')">
+        <Error Condition="'$(Configuration)' == 'Release'" Text="ShinyParakeetNative.xcframework.zip is missing: run native/build-parakeet.sh on macOS (Xcode 26 or later) before a release build." />
+        <Warning Condition="'$(Configuration)' != 'Release'" Text="ShinyParakeetNative.xcframework.zip is missing, so Parakeet won't load a model on $(_ParakeetPlatform): run native/build-parakeet.sh on macOS." />
+    </Target>
 </Project>

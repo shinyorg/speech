@@ -398,3 +398,10 @@ FodyWeavers.xsd
 *.msix
 *.msm
 *.msp
+
+# Shiny.Speech.Parakeet native framework (built by native/build-parakeet.sh)
+src/speech/Shiny.Speech.Parakeet/native/
+native/.build-parakeet/
+native/ShinyParakeetNative/.build/
+native/ShinyParakeetNative/.swiftpm/
+native/ShinyParakeetNative/Package.resolved

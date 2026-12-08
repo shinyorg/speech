@@ -1,12 +1,12 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using SherpaOnnx;
 
 namespace Shiny.Speech.Parakeet;
 
 /// <summary>
-/// Loads the configured Parakeet model and keeps it loaded while it's used: one sherpa-onnx recognizer per process,
-/// shared by live recognition (<see cref="ParakeetSpeechToTextProvider"/>) and transcription
+/// Loads the configured Parakeet model and keeps it loaded while it's used: one model per process (sherpa-onnx, or
+/// Core ML on iOS and Mac Catalyst), shared by live recognition (<see cref="ParakeetSpeechToTextProvider"/>) and transcription
 /// (<see cref="IParakeetTranscriber"/>), and let go after <see cref="ParakeetConfig.UnloadAfter"/> of no use.
 /// Registered as a singleton.
 /// </summary>
@@ -14,14 +14,14 @@ namespace Shiny.Speech.Parakeet;
 /// Decoding is one at a time: the recognizer is used under a lock, which also keeps it from being let go mid-decode.
 /// A change of <see cref="ParakeetConfig.Model"/> takes effect at the next use, which loads the new model.
 /// </remarks>
-public sealed class ParakeetRecognizerCache : IDisposable
+public sealed partial class ParakeetRecognizerCache : IDisposable
 {
     readonly ParakeetConfig config;
     readonly IParakeetModelStore store;
     readonly ILogger logger;
     readonly SemaphoreSlim gate = new(1, 1);
     readonly Timer idle;
-    OfflineRecognizer? recognizer;
+    IParakeetEngine? engine;
     string? loadedFrom;
     bool disposed;
 
@@ -35,7 +35,7 @@ public sealed class ParakeetRecognizerCache : IDisposable
     }
 
     /// <summary>The configured model is loaded now.</summary>
-    public bool IsLoaded => this.recognizer != null && this.loadedFrom == this.store.ConfiguredModelDirectory;
+    public bool IsLoaded => this.engine != null && this.loadedFrom == this.store.ConfiguredModelDirectory;
 
     /// <summary>
     /// Downloads (when needed and allowed) and loads the configured model, so the first transcription doesn't wait for
@@ -55,14 +55,19 @@ public sealed class ParakeetRecognizerCache : IDisposable
         }
     }
 
-    /// <summary>Runs <paramref name="decode"/> with the loaded recognizer, loading it first if need be. One at a time.</summary>
-    public async Task<T> UseAsync<T>(Func<OfflineRecognizer, T> decode, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Decodes 16 kHz mono samples with the loaded model, loading it first if need be. One at a time. Returns the
+    /// model's text and how long decoding took (not the download or load).
+    /// </summary>
+    internal async Task<(string Text, TimeSpan Elapsed)> TranscribeAsync(float[] samples, CancellationToken cancellationToken)
     {
         await this.gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var recognizer = await this.LoadAsync(null, cancellationToken).ConfigureAwait(false);
-            return await Task.Run(() => decode(recognizer), cancellationToken).ConfigureAwait(false);
+            var engine = await this.LoadAsync(null, cancellationToken).ConfigureAwait(false);
+            var stopwatch = Stopwatch.StartNew();
+            var text = await engine.TranscribeAsync(samples, cancellationToken).ConfigureAwait(false);
+            return (text, stopwatch.Elapsed);
         }
         finally
         {
@@ -71,34 +76,20 @@ public sealed class ParakeetRecognizerCache : IDisposable
         }
     }
 
-    async Task<OfflineRecognizer> LoadAsync(IProgress<ParakeetDownloadProgress>? progress, CancellationToken cancellationToken)
+    async Task<IParakeetEngine> LoadAsync(IProgress<ParakeetDownloadProgress>? progress, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(this.disposed, this);
         var wanted = this.store.ConfiguredModelDirectory;
-        if (this.recognizer != null && this.loadedFrom == wanted)
-            return this.recognizer;
+        if (this.engine != null && this.loadedFrom == wanted)
+            return this.engine;
 
         this.Release();
         var directory = await this.store.ResolveAsync(progress, cancellationToken).ConfigureAwait(false);
-
-        var settings = new OfflineRecognizerConfig();
-        settings.FeatConfig.SampleRate = ParakeetAudio.SampleRate;
-        settings.FeatConfig.FeatureDim = 80;
-        settings.ModelConfig.Transducer.Encoder = Path.Combine(directory, "encoder.int8.onnx");
-        settings.ModelConfig.Transducer.Decoder = Path.Combine(directory, "decoder.int8.onnx");
-        settings.ModelConfig.Transducer.Joiner = Path.Combine(directory, "joiner.int8.onnx");
-        settings.ModelConfig.Tokens = Path.Combine(directory, "tokens.txt");
-        settings.ModelConfig.ModelType = "nemo_transducer";
-        settings.ModelConfig.NumThreads = this.config.ThreadCount;
-        settings.ModelConfig.Provider = this.config.Provider;
-        settings.ModelConfig.Debug = 0;
-
-        this.logger.LogInformation("Loading Parakeet from {Directory} ({Threads} threads, {Provider})", directory, settings.ModelConfig.NumThreads, settings.ModelConfig.Provider);
-        var started = DateTime.UtcNow;
-        this.recognizer = await Task.Run(() => new OfflineRecognizer(settings), cancellationToken).ConfigureAwait(false);
+        var started = Stopwatch.StartNew();
+        this.engine = await ParakeetEngine.LoadAsync(directory, ParakeetModels.Get(this.config.Model), this.config, this.logger, cancellationToken).ConfigureAwait(false);
         this.loadedFrom = wanted;
-        this.logger.LogInformation("Parakeet loaded in {Elapsed}", DateTime.UtcNow - started);
-        return this.recognizer;
+        this.logger.LogInformation("Parakeet loaded in {Elapsed}", started.Elapsed);
+        return this.engine;
     }
 
     void ScheduleUnload()
@@ -115,7 +106,7 @@ public sealed class ParakeetRecognizerCache : IDisposable
             return;
         try
         {
-            if (this.recognizer != null)
+            if (this.engine != null)
                 this.logger.LogInformation("Letting Parakeet go after {Idle} idle", this.config.UnloadAfter);
             this.Release();
         }
@@ -141,8 +132,8 @@ public sealed class ParakeetRecognizerCache : IDisposable
 
     void Release()
     {
-        this.recognizer?.Dispose();
-        this.recognizer = null;
+        this.engine?.Dispose();
+        this.engine = null;
         this.loadedFrom = null;
     }
 
