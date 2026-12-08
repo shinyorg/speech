@@ -14,7 +14,8 @@
                                   loader looks, and not linked or re-identified (that would break the
                                   @rpath references between the ggml dylibs)
           net*-ios/-maccatalyst/
-          -tvos/-android/browser  none (those heads use Whisper.net.Runtime's static or per-ABI libraries)
+          -tvos/-android/browser  none (those heads use Whisper.net.Runtime's static or per-ABI libraries;
+                                  this file adds them when the app gets Whisper through a class library, see the end)
           net*-windows            win-<arch> for the RuntimeIdentifier (all win-* when none)
           net* (no platform)      the RuntimeIdentifier's natives when one is set, otherwise all of them
 
@@ -111,6 +112,74 @@
             <_ShinyWhisperInternalSymbol Include="@(_ProcessedReferenceNativeSymbol)"
                                          Condition="$([System.String]::Copy('%(Identity)').StartsWith('_whisper_'))" />
             <_ProcessedReferenceNativeSymbol Remove="@(_ShinyWhisperInternalSymbol)" />
+        </ItemGroup>
+    </Target>
+
+    <!--
+        iOS, tvOS, Mac Catalyst and Android heads: Whisper.net.Runtime adds its natives from its build/ folder, as
+        NativeReference items (the static .a files whisper.cpp is linked from on Apple, where Whisper.net P/Invokes
+        "__Internal") and AndroidNativeLibrary items (the per-ABI .so files). Those only reach a project that
+        references the package itself: build/ assets don't pass through a ProjectReference, and neither do those items.
+        An app that gets Whisper through a class library (the usual shape: the speech code in a shared library, the
+        heads referencing it) then fails to link on Apple with every _whisper_* symbol undefined, and on Android ships
+        without libwhisper.so.
+
+        So add them here, from Whisper.net.Runtime's own build folder, unless the app already has them (it references
+        Whisper.net.Runtime directly). The runtime's version is the Whisper.net package's: the two ship together.
+    -->
+    <Target Name="_ShinyWhisperAddHeadNatives"
+            BeforeTargets="_CheckProjectItems;_CategorizeAndroidLibraries;_SanitizeNativeReferences;_ExpandNativeReferences"
+            DependsOnTargets="ResolvePackageAssets"
+            Condition="'$(ShinyWhisperFilterNatives)' != 'false'">
+        <PropertyGroup>
+            <_ShinyWhisperHeadPlatform>$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)'))</_ShinyWhisperHeadPlatform>
+            <_ShinyWhisperAppleFolder Condition="'$(_ShinyWhisperHeadPlatform)' == 'tvos' And $(RuntimeIdentifier.StartsWith('tvossimulator'))">tvos-simulator</_ShinyWhisperAppleFolder>
+            <_ShinyWhisperAppleFolder Condition="'$(_ShinyWhisperHeadPlatform)' == 'tvos' And !$(RuntimeIdentifier.StartsWith('tvossimulator'))">tvos-device</_ShinyWhisperAppleFolder>
+            <_ShinyWhisperAppleFolder Condition="'$(_ShinyWhisperHeadPlatform)' == 'ios' And $(RuntimeIdentifier.StartsWith('iossimulator'))">ios-simulator</_ShinyWhisperAppleFolder>
+            <_ShinyWhisperAppleFolder Condition="'$(_ShinyWhisperHeadPlatform)' == 'ios' And !$(RuntimeIdentifier.StartsWith('iossimulator'))">ios-device</_ShinyWhisperAppleFolder>
+            <_ShinyWhisperAppleFolder Condition="'$(_ShinyWhisperHeadPlatform)' == 'maccatalyst'">maccatalyst</_ShinyWhisperAppleFolder>
+            <_ShinyWhisperIsAndroidApp Condition="'$(_ShinyWhisperHeadPlatform)' == 'android' And '$(AndroidApplication)' == 'true'">true</_ShinyWhisperIsAndroidApp>
+            <_ShinyWhisperHasNatives Condition="$([System.String]::Copy('@(NativeReference);@(AndroidNativeLibrary)').Contains('libwhisper.'))">true</_ShinyWhisperHasNatives>
+        </PropertyGroup>
+
+        <ItemGroup Condition="('$(_ShinyWhisperAppleFolder)' != '' Or '$(_ShinyWhisperIsAndroidApp)' == 'true') And '$(_ShinyWhisperHasNatives)' != 'true'">
+            <_ShinyWhisperNetAsset Include="@(RuntimeCopyLocalItems);@(ResolvedCompileFileDefinitions)" Condition="'%(NuGetPackageId)' == 'Whisper.net'" />
+        </ItemGroup>
+        <PropertyGroup Condition="'@(_ShinyWhisperNetAsset)' != ''">
+            <_ShinyWhisperRuntimeVersion>%(_ShinyWhisperNetAsset.NuGetPackageVersion)</_ShinyWhisperRuntimeVersion>
+            <_ShinyWhisperRuntimeBuild>$([MSBuild]::EnsureTrailingSlash('$(NuGetPackageRoot)'))whisper.net.runtime/$(_ShinyWhisperRuntimeVersion.ToLowerInvariant())/build/</_ShinyWhisperRuntimeBuild>
+        </PropertyGroup>
+
+        <Warning Condition="'$(_ShinyWhisperRuntimeBuild)' != '' And !Exists('$(_ShinyWhisperRuntimeBuild)')"
+                 Code="SHINYWHISPER001"
+                 Text="Shiny.Speech.Whisper couldn't find Whisper.net.Runtime's natives at $(_ShinyWhisperRuntimeBuild), so whisper.cpp won't be in the app. Reference Whisper.net.Runtime directly from the app project." />
+
+        <!-- Apple: static libraries -->
+        <ItemGroup Condition="'$(_ShinyWhisperRuntimeBuild)' != '' And '$(_ShinyWhisperAppleFolder)' != '' And Exists('$(_ShinyWhisperRuntimeBuild)$(_ShinyWhisperAppleFolder)/libwhisper.a')">
+            <_ShinyWhisperStaticLibrary Include="$(_ShinyWhisperRuntimeBuild)$(_ShinyWhisperAppleFolder)/*.a" />
+            <NativeReference Include="@(_ShinyWhisperStaticLibrary)">
+                <Kind>Static</Kind>
+                <SmartLink>true</SmartLink>
+                <!-- the P/Invokes are the only references into libwhisper, so keep all of it; it pulls in the ggml ones -->
+                <ForceLoad Condition="'%(Filename)' == 'libwhisper'">true</ForceLoad>
+                <Frameworks>Accelerate Metal</Frameworks>
+            </NativeReference>
+        </ItemGroup>
+
+        <!-- Android: a .so per ABI the app builds for -->
+        <PropertyGroup Condition="'$(_ShinyWhisperRuntimeBuild)' != '' And '$(_ShinyWhisperIsAndroidApp)' == 'true'">
+            <_ShinyWhisperAndroidRids>;$(RuntimeIdentifiers);$(RuntimeIdentifier);</_ShinyWhisperAndroidRids>
+        </PropertyGroup>
+        <ItemGroup Condition="'$(_ShinyWhisperAndroidRids)' != ''">
+            <_ShinyWhisperAndroidAbi Include="arm64-v8a" Folder="android-arm64-v8a" Condition="$(_ShinyWhisperAndroidRids.Contains(';android-arm64;'))" />
+            <_ShinyWhisperAndroidAbi Include="x86_64" Folder="android-x86_64" Condition="$(_ShinyWhisperAndroidRids.Contains(';android-x64;'))" />
+            <_ShinyWhisperAndroidAbi Include="x86" Folder="android-x86" Condition="$(_ShinyWhisperAndroidRids.Contains(';android-x86;'))" />
+            <_ShinyWhisperAndroidSo Include="$(_ShinyWhisperRuntimeBuild)%(_ShinyWhisperAndroidAbi.Folder)/*.so">
+                <Abi>%(_ShinyWhisperAndroidAbi.Identity)</Abi>
+            </_ShinyWhisperAndroidSo>
+            <AndroidNativeLibrary Include="@(_ShinyWhisperAndroidSo)">
+                <Link>lib/%(Abi)/%(Filename)%(Extension)</Link>
+            </AndroidNativeLibrary>
         </ItemGroup>
     </Target>
 </Project>
