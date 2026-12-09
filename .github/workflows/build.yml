@@ -22,7 +22,7 @@ jobs:
   # Shiny.Speech.Parakeet's iOS / Mac Catalyst builds link ShinyParakeetNative (FluidAudio's Core ML Parakeet, in
   # Swift), which only builds on macOS. Built here and handed to the Windows build as a zip (symlinks kept).
   native:
-    runs-on: macos-latest
+    runs-on: xcode-27
 
     steps:
     - name: Checkout
@@ -31,7 +31,7 @@ jobs:
     - name: Select Xcode
       uses: maxim-lobanov/setup-xcode@v1
       with:
-        xcode-version: latest-stable   # 26 or later: Swift 6.2 package traits
+        xcode-version: '27.2'   # the image defaults to 27.1; 26 or later is needed for Swift 6.2 package traits
 
     - name: Build ShinyParakeetNative.xcframework
       run: native/build-parakeet.sh
