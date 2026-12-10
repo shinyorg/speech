@@ -11,6 +11,10 @@ public class AppleAudioSource(ILogger<AppleAudioSource> logger) : IAudioSource
     AVAudioEngine? audioEngine;
     AVAudioConverter? converter;
     CaptureSink? sink;
+    readonly object gate = new();
+    NSObject? configObserver;
+    NSObject? interruptionObserver;
+    bool rebuilding;
 
     public event EventHandler<double>? InputLevelChanged;
 
@@ -109,49 +113,33 @@ public class AppleAudioSource(ILogger<AppleAudioSource> logger) : IAudioSource
             this.SelectInputDevice(inputNode, chosen);
 #endif
 
-        // Read the mic's native format only after the session is active (and voice processing,
-        // which alters it, is applied) so the tap gets the real hardware format.
-        var inputFormat = inputNode.GetBusOutputFormat(0);
-        if (inputFormat.SampleRate <= 0 || inputFormat.ChannelCount == 0)
-            throw new InvalidOperationException(
-                $"Microphone input format is invalid (sampleRate={inputFormat.SampleRate}, channels={inputFormat.ChannelCount}). " +
-                "The audio session may not be active, or no audio input is available on this device."
-            );
-
         // IAudioSource's contract is 16 kHz / mono / PCM16 (matching AndroidAudioSource), but the
         // mic runs at its own native rate/format (typically 48 kHz float). Convert every tapped
         // buffer down to the contract format before it reaches the consumer's stream.
         var outputFormat = new AVAudioFormat(AVAudioCommonFormat.PCMInt16, 16000, 1, false);
-        converter = new AVAudioConverter(inputFormat, outputFormat);
-
         var captureSink = new CaptureSink(options, level => InputLevelChanged?.Invoke(this, level));
         sink = captureSink;
 
-        inputNode.InstallTapOnBus(0, 4096, inputFormat, (buffer, when) =>
+        AVAudioFormat inputFormat;
+        lock (gate)
+            inputFormat = this.StartEngine(audioEngine, outputFormat, captureSink);
+
+        // A route change (CarPlay connecting, a headset, Bluetooth) stops the engine and can change the
+        // input format; an interruption (a call, Siri, a CarPlay navigation prompt) deactivates the session.
+        // Neither restarts by itself, so without these the stream just stops producing audio.
+        var engine = audioEngine;
+        configObserver = NSNotificationCenter.DefaultCenter.AddObserver(
+            AVAudioEngine.ConfigurationChangeNotification,
+            _ => this.Restart(engine, outputFormat, captureSink, reactivate: false),
+            engine
+        );
+#if !MACOS
+        interruptionObserver = AVAudioSession.Notifications.ObserveInterruption((_, args) =>
         {
-            try
-            {
-                // Converted to the contract format first, so effects and metering see the same PCM
-                // the consumer receives regardless of what the hardware natively produces.
-                var data = Convert(buffer, outputFormat);
-                if (data.Length == 0)
-                    return;
-
-                captureSink.Write(data, 0, data.Length);
-            }
-            catch (ObjectDisposedException)
-            {
-            }
-            catch (Exception ex)
-            {
-                logger.LogDebug(ex, "Failed to convert/write a captured audio buffer");
-            }
+            if (args.InterruptionType == AVAudioSessionInterruptionType.Ended)
+                this.Restart(engine, outputFormat, captureSink, reactivate: true);
         });
-
-        audioEngine.Prepare();
-        audioEngine.StartAndReturnError(out var error);
-        if (error != null)
-            throw new InvalidOperationException($"Failed to start audio engine: {error.LocalizedDescription}");
+#endif
 
 #if MACOS
         logger.LogDebug("Apple audio capture started (native {InRate}Hz/{InChannels}ch → 16000Hz/1ch PCM16)", inputFormat.SampleRate, inputFormat.ChannelCount);
@@ -186,14 +174,109 @@ public class AppleAudioSource(ILogger<AppleAudioSource> logger) : IAudioSource
     }
 #endif
 
-    byte[] Convert(AVAudioPcmBuffer input, AVAudioFormat outputFormat)
+    AVAudioFormat StartEngine(AVAudioEngine engine, AVAudioFormat outputFormat, CaptureSink captureSink)
+    {
+        var inputNode = engine.InputNode;
+
+        // Read the mic's native format only after the session is active (and voice processing,
+        // which alters it, is applied) so the tap gets the real hardware format.
+        var inputFormat = inputNode.GetBusOutputFormat(0);
+        if (inputFormat.SampleRate <= 0 || inputFormat.ChannelCount == 0)
+            throw new InvalidOperationException(
+                $"Microphone input format is invalid (sampleRate={inputFormat.SampleRate}, channels={inputFormat.ChannelCount}). " +
+                "The audio session may not be active, or no audio input is available on this device."
+            );
+
+        // A route change can change the native format, so the converter is rebuilt with the tap.
+        converter?.Dispose();
+        var conv = new AVAudioConverter(inputFormat, outputFormat);
+        converter = conv;
+
+        inputNode.InstallTapOnBus(0, 4096, inputFormat, (buffer, when) =>
+        {
+            try
+            {
+                // Converted to the contract format first, so effects and metering see the same PCM
+                // the consumer receives regardless of what the hardware natively produces.
+                var data = Convert(conv, buffer, outputFormat);
+                if (data.Length == 0)
+                    return;
+
+                captureSink.Write(data, 0, data.Length);
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+            catch (Exception ex)
+            {
+                logger.LogDebug(ex, "Failed to convert/write a captured audio buffer");
+            }
+        });
+
+        engine.Prepare();
+        engine.StartAndReturnError(out var error);
+        if (error != null)
+            throw new InvalidOperationException($"Failed to start audio engine: {error.LocalizedDescription}");
+
+        return inputFormat;
+    }
+
+    void Restart(AVAudioEngine engine, AVAudioFormat outputFormat, CaptureSink captureSink, bool reactivate)
+    {
+        lock (gate)
+        {
+            if (rebuilding || !ReferenceEquals(audioEngine, engine) || !ReferenceEquals(sink, captureSink))
+                return;
+
+            rebuilding = true;
+            try
+            {
+#if !MACOS
+                if (reactivate)
+                {
+                    AVAudioSession.SharedInstance().SetActive(true, AVAudioSessionSetActiveOptions.NotifyOthersOnDeactivation, out var activeError);
+                    if (activeError != null)
+                        throw new InvalidOperationException($"Failed to reactivate audio session: {activeError.LocalizedDescription}");
+                }
+#endif
+                if (engine.Running)
+                    engine.Stop();
+                engine.InputNode.RemoveTapOnBus(0);
+
+                var format = this.StartEngine(engine, outputFormat, captureSink);
+                logger.LogDebug("Apple audio capture restarted ({Rate}Hz/{Channels}ch)", format.SampleRate, format.ChannelCount);
+            }
+            catch (Exception ex)
+            {
+                // The stream stays open but silent; the consumer's silence handling ends the utterance.
+                logger.LogWarning(ex, "Failed to restart audio capture after a route change or interruption");
+            }
+            finally
+            {
+                rebuilding = false;
+            }
+        }
+    }
+
+    void RemoveObservers()
+    {
+        if (configObserver != null)
+        {
+            NSNotificationCenter.DefaultCenter.RemoveObserver(configObserver);
+            configObserver = null;
+        }
+        interruptionObserver?.Dispose();
+        interruptionObserver = null;
+    }
+
+    byte[] Convert(AVAudioConverter conv, AVAudioPcmBuffer input, AVAudioFormat outputFormat)
     {
         // Allow room for the resampled frame count plus a margin for the converter's internal state.
         var capacity = (uint)(input.FrameLength * outputFormat.SampleRate / input.Format.SampleRate) + 1024;
         var output = new AVAudioPcmBuffer(outputFormat, capacity);
 
         var supplied = false;
-        var status = converter!.ConvertToBuffer(output, out var error, (uint packets, out AVAudioConverterInputStatus inputStatus) =>
+        var status = conv.ConvertToBuffer(output, out var error, (uint packets, out AVAudioConverterInputStatus inputStatus) =>
         {
             // The converter pulls until it has enough input; hand it this buffer once, then report dry.
             if (supplied)
@@ -225,13 +308,29 @@ public class AppleAudioSource(ILogger<AppleAudioSource> logger) : IAudioSource
 
     public Task StopCaptureAsync()
     {
+        RemoveObservers();
+        lock (gate)
+            StopEngine();
+
+        converter?.Dispose();
+        converter = null;
+
+        sink?.Dispose();
+        sink = null;
+
+        logger.LogDebug("Apple audio capture stopped");
+        return Task.CompletedTask;
+    }
+
+    void StopEngine()
+    {
         if (audioEngine != null)
         {
             if (audioEngine.Running)
-            {
                 audioEngine.Stop();
-                audioEngine.InputNode.RemoveTapOnBus(0);
-            }
+
+            // A route change or interruption may already have stopped the engine; the tap is still there.
+            audioEngine.InputNode.RemoveTapOnBus(0);
 
 #if !MACOS
             var session = AVAudioSession.SharedInstance();
@@ -246,16 +345,8 @@ public class AppleAudioSource(ILogger<AppleAudioSource> logger) : IAudioSource
             }
             session.SetActive(false, AVAudioSessionSetActiveOptions.NotifyOthersOnDeactivation, out _);
 #endif
+            audioEngine = null;
         }
-
-        converter?.Dispose();
-        converter = null;
-
-        sink?.Dispose();
-        sink = null;
-
-        logger.LogDebug("Apple audio capture stopped");
-        return Task.CompletedTask;
     }
 
     public async ValueTask DisposeAsync()

@@ -793,6 +793,32 @@ builder.Services.AddCloudSpeechToText<MyCloudSttProvider>();
 | Browser (WASM) | Web Speech API (`SpeechRecognition`) | Web Speech API (`SpeechSynthesis`) | Web Audio API (`getUserMedia` + `ScriptProcessorNode`) | HTML5 `Audio` |
 | Linux (`Shiny.Audio.Linux`) | Whisper on-device (`Shiny.Speech.Whisper`) or any cloud provider | ❌ native — use a cloud provider | PulseAudio / PipeWire (`pa_simple`), ALSA fallback | PulseAudio / PipeWire (`pa_simple`), ALSA fallback |
 
+### CarPlay and audio route changes (iOS)
+
+The native recognizer (`SFSpeechRecognizer`) and `AppleAudioSource` (the capture behind every cloud
+provider) restart themselves when the audio route changes (CarPlay connecting, a headset, Bluetooth
+HFP) and when an interruption ends (a phone call, Siri, a CarPlay navigation prompt). Before, the
+engine stopped and the mic went silent while `IsListening` stayed `true`. If the restart fails,
+the native recognizer raises `Error` and stops instead of staying open over a dead mic.
+
+For a CarPlay voice app:
+
+- Add `audio` to `UIBackgroundModes`. With the phone locked, CarPlay apps run in the background, and
+  iOS refuses to start recording there without it (the input format reads 0 Hz, now reported as an
+  `InvalidOperationException` instead of a native crash).
+- Set `DeactivateAudioSessionOnStop = false` on `SpeechRecognitionOptions` when recognition stops and
+  starts every turn. Deactivating the session after each utterance makes the car switch audio sources
+  back and forth, and cuts off speech the app is still playing. Deactivate it yourself when the
+  conversation ends.
+- With `PlayAndRecord` active, the car's microphone and speakers are the route; nothing else is needed.
+
+```csharp
+await stt.Start(new SpeechRecognitionOptions
+{
+    DeactivateAudioSessionOnStop = false   // keep the CarPlay route between turns
+});
+```
+
 ### Linux
 
 Linux support lives in a separate **`Shiny.Audio.Linux`** package. It provides all four audio

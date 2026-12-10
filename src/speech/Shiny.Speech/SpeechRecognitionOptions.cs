@@ -38,4 +38,16 @@ public record SpeechRecognitionOptions
     /// </para>
     /// </summary>
     public AudioProcessingOptions? AudioProcessing { get; init; }
+
+    /// <summary>
+    /// Whether <see cref="ISpeechToTextService.Stop"/> deactivates the shared audio session on
+    /// iOS / Mac Catalyst (default <c>true</c>), which lets other apps' audio resume.
+    /// <para>
+    /// Set it to <c>false</c> for voice loops that stop and restart recognition every turn, and
+    /// for CarPlay: deactivating makes the car switch audio sources between every utterance, and
+    /// it cuts off text-to-speech the app is still playing. The app then deactivates the session
+    /// itself when the conversation ends. Ignored on Android, Windows, macOS and the browser.
+    /// </para>
+    /// </summary>
+    public bool DeactivateAudioSessionOnStop { get; init; } = true;
 }

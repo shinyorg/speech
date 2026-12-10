@@ -19,6 +19,15 @@ public class SpeechToTextImpl(ILogger<SpeechToTextImpl> logger) : ISpeechToTextS
     Regex? keywordPattern;
     TimeSpan silenceTimeout;
     bool preferOnDevice;
+    bool deactivateSessionOnStop = true;
+    AudioProcessingOptions processing = AudioProcessingOptions.VoiceChat;
+
+    // A route change (CarPlay connecting, a headset, Bluetooth HFP) stops AVAudioEngine and can change the
+    // input format; an interruption (a call, Siri, a navigation prompt in CarPlay) deactivates the session.
+    // Neither restarts on its own, so without these the mic silently goes dead while IsListening stays true.
+    NSObject? configObserver;
+    NSObject? interruptionObserver;
+    bool rebuilding;
 
     // Consecutive recoverable errors since the last result. A hard error ends the underlying
     // SFSpeechRecognitionTask, so without re-arming the mic stays open and nothing is ever
@@ -109,78 +118,45 @@ public class SpeechToTextImpl(ILogger<SpeechToTextImpl> logger) : ISpeechToTextS
             if (!this.speechRecognizer.Available)
                 throw new InvalidOperationException("Speech recognizer is not available for the requested locale.");
 
-            this.audioEngine = new AVAudioEngine();
+            this.processing = processing;
+            this.deactivateSessionOnStop = options.DeactivateAudioSessionOnStop;
 
 #if !MACOS
-            var audioSession = AVAudioSession.SharedInstance();
-
-            // A Bluetooth mic runs over HFP, which caps capture at 8 kHz narrowband — fine for
-            // dictation, not for anything measuring the signal. Same opt-out as AppleAudioSource.
-            var categoryOptions = AVAudioSessionCategoryOptions.DefaultToSpeaker;
-            if (processing.AllowBluetooth)
-            {
-                categoryOptions |= AVAudioSessionCategoryOptions.AllowBluetooth
-                    | AVAudioSessionCategoryOptions.AllowBluetoothA2DP;
-            }
-
-            audioSession.SetCategory(
-                AVAudioSessionCategory.PlayAndRecord,
-                categoryOptions,
-                out var categoryError
-            );
-            if (categoryError != null)
-                throw new InvalidOperationException($"Failed to set audio session category: {categoryError.LocalizedDescription}");
-
-            // VoiceChat engages Apple's AEC/NS/AGC chain at the session level; Measurement is the
-            // mode that asks iOS to apply as little input processing as it can.
-            var mode = processing.AnyEnabled
-                ? AVAudioSessionMode.VoiceChat
-                : AVAudioSessionMode.Measurement;
-
-            audioSession.SetMode(mode.GetConstant()!, out var modeError);
-            if (modeError != null)
-                logger.LogWarning("Failed to set audio session mode to {Mode}: {Error}", mode, modeError.LocalizedDescription);
-
-            audioSession.SetActive(true, AVAudioSessionSetActiveOptions.NotifyOthersOnDeactivation, out var activeError);
-            if (activeError != null)
-                throw new InvalidOperationException($"Failed to activate audio session: {activeError.LocalizedDescription}");
+            this.ConfigureAudioSession();
 #endif
-
-            var inputNode = this.audioEngine.InputNode;
+            this.audioEngine = new AVAudioEngine();
 
             // Apple's voice-processing I/O unit bundles AEC + noise suppression + AGC and cannot
             // toggle them independently, so any requested effect enables the whole chain. Must be
             // set before the engine is prepared, otherwise the input format is already locked.
             if (processing.AnyEnabled)
             {
-                if (!inputNode.SetVoiceProcessingEnabled(true, out var voiceProcessingError))
+                if (!this.audioEngine.InputNode.SetVoiceProcessingEnabled(true, out var voiceProcessingError))
                     logger.LogWarning("Failed to enable voice processing (AEC/NS/AGC): {Error}", voiceProcessingError?.LocalizedDescription);
             }
 
-            // Read the mic format only after voice processing is applied, since it alters it.
-            var recordingFormat = inputNode.GetBusOutputFormat(0);
-
-            // Install the tap once for the lifetime of the session. The audio engine + tap stay
-            // alive across recognition-task re-arms; each new buffer is routed to whatever the
-            // current `request` is at the moment the tap fires, so the mic stays open even after
-            // SFSpeechRecognitionTask completes a single utterance.
-            var levelThrottle = new AudioLevelThrottle();
-
-            inputNode.InstallTapOnBus(0, 1024, recordingFormat, (buffer, when) =>
+            try
             {
-                // The tap already has the mic buffers the recognizer consumes, so metering here
-                // costs nothing extra and works whether recognition is on-device or server-side.
-                if (levelThrottle.TryEmit(AppleAudioLevel.FromBuffer(buffer), out var level))
-                    this.InputLevelChanged?.Invoke(this, level);
+                this.StartEngineLocked(this.audioEngine);
+            }
+            catch
+            {
+                this.audioEngine.InputNode.RemoveTapOnBus(0);
+                this.audioEngine = null;
+                this.speechRecognizer = null;
+                throw;
+            }
 
-                try { this.request?.Append(buffer); }
-                catch (Exception ex) { logger.LogDebug(ex, "Ignored buffer-append during request swap"); }
-            });
-
-            this.audioEngine.Prepare();
-            this.audioEngine.StartAndReturnError(out var engineError);
-            if (engineError != null)
-                throw new InvalidOperationException($"Failed to start audio engine: {engineError.LocalizedDescription}");
+            this.configObserver = NSNotificationCenter.DefaultCenter.AddObserver(
+                AVAudioEngine.ConfigurationChangeNotification,
+                _ => this.OnEngineConfigurationChange(),
+                this.audioEngine
+            );
+#if !MACOS
+            this.interruptionObserver = AVAudioSession.Notifications.ObserveInterruption((_, args) =>
+                this.OnInterruption(args.InterruptionType)
+            );
+#endif
 
             this.IsListening = true;
             this.StartRecognitionTaskLocked();
@@ -202,10 +178,14 @@ public class SpeechToTextImpl(ILogger<SpeechToTextImpl> logger) : ISpeechToTextS
             this.silenceTimer?.Dispose();
             this.silenceTimer = null;
             this.keywordPattern = null;
+            this.RemoveObservers();
 
-            if (this.audioEngine?.Running == true)
+            if (this.audioEngine != null)
             {
-                this.audioEngine.Stop();
+                if (this.audioEngine.Running)
+                    this.audioEngine.Stop();
+
+                // An interruption or route change may already have stopped the engine, but the tap is still installed.
                 this.audioEngine.InputNode.RemoveTapOnBus(0);
             }
 
@@ -216,13 +196,199 @@ public class SpeechToTextImpl(ILogger<SpeechToTextImpl> logger) : ISpeechToTextS
             this.speechRecognizer = null;
 
 #if !MACOS
-            var session = AVAudioSession.SharedInstance();
-            session.SetActive(false, AVAudioSessionSetActiveOptions.NotifyOthersOnDeactivation, out _);
+            // Deactivating hands the audio route back (other apps' audio resumes), but on CarPlay it also
+            // makes the car switch sources between every utterance, and it cuts off any speech the app is
+            // still playing. Voice loops that stop and restart recognition per turn opt out.
+            if (this.deactivateSessionOnStop)
+            {
+                var session = AVAudioSession.SharedInstance();
+                session.SetActive(false, AVAudioSessionSetActiveOptions.NotifyOthersOnDeactivation, out _);
+            }
 #endif
         }
 
         logger.LogDebug("Speech recognition stopped");
         return Task.CompletedTask;
+    }
+
+#if !MACOS
+    void ConfigureAudioSession()
+    {
+        var audioSession = AVAudioSession.SharedInstance();
+
+        // A Bluetooth mic runs over HFP, which caps capture at 8 kHz narrowband — fine for
+        // dictation, not for anything measuring the signal. Same opt-out as AppleAudioSource.
+        // CarPlay needs nothing extra: with PlayAndRecord active, the car's microphone and speakers
+        // are the route.
+        var categoryOptions = AVAudioSessionCategoryOptions.DefaultToSpeaker;
+        if (this.processing.AllowBluetooth)
+        {
+            categoryOptions |= AVAudioSessionCategoryOptions.AllowBluetooth
+                | AVAudioSessionCategoryOptions.AllowBluetoothA2DP;
+        }
+
+        audioSession.SetCategory(
+            AVAudioSessionCategory.PlayAndRecord,
+            categoryOptions,
+            out var categoryError
+        );
+        if (categoryError != null)
+            throw new InvalidOperationException($"Failed to set audio session category: {categoryError.LocalizedDescription}");
+
+        // VoiceChat engages Apple's AEC/NS/AGC chain at the session level; Measurement is the
+        // mode that asks iOS to apply as little input processing as it can.
+        var mode = this.processing.AnyEnabled
+            ? AVAudioSessionMode.VoiceChat
+            : AVAudioSessionMode.Measurement;
+
+        audioSession.SetMode(mode.GetConstant()!, out var modeError);
+        if (modeError != null)
+            logger.LogWarning("Failed to set audio session mode to {Mode}: {Error}", mode, modeError.LocalizedDescription);
+
+        audioSession.SetActive(true, AVAudioSessionSetActiveOptions.NotifyOthersOnDeactivation, out var activeError);
+        if (activeError != null)
+            throw new InvalidOperationException($"Failed to activate audio session: {activeError.LocalizedDescription}");
+    }
+
+    void OnInterruption(AVAudioSessionInterruptionType type)
+    {
+        if (type == AVAudioSessionInterruptionType.Began)
+        {
+            // The system has already stopped the engine; the end of the interruption restarts it.
+            logger.LogDebug("Speech recognition audio interrupted");
+            return;
+        }
+
+        lock (this.stateLock)
+        {
+            if (!this.IsListening || this.audioEngine is not { } engine)
+                return;
+
+            try
+            {
+                // Reactivate even when the system doesn't set ShouldResume: the caller asked to listen and
+                // hasn't stopped, so staying deaf until they notice is the worse outcome.
+                this.ConfigureAudioSession();
+                this.RestartEngineLocked(engine);
+                logger.LogDebug("Speech recognition resumed after an interruption");
+            }
+            catch (Exception ex)
+            {
+                this.FailLocked("Speech recognition could not resume after an audio interruption", ex);
+            }
+        }
+    }
+#endif
+
+    void OnEngineConfigurationChange()
+    {
+        lock (this.stateLock)
+        {
+            if (!this.IsListening || this.rebuilding || this.audioEngine is not { } engine)
+                return;
+
+            try
+            {
+                this.RestartEngineLocked(engine);
+                logger.LogDebug("Speech recognition restarted after an audio configuration change");
+            }
+            catch (Exception ex)
+            {
+                this.FailLocked("Speech recognition could not restart after an audio route change", ex);
+            }
+        }
+    }
+
+    void RestartEngineLocked(AVAudioEngine engine)
+    {
+        // Caller must hold stateLock.
+        this.rebuilding = true;
+        try
+        {
+            if (engine.Running)
+                engine.Stop();
+            engine.InputNode.RemoveTapOnBus(0);
+
+            this.StartEngineLocked(engine);
+
+            // The previous request may have been fed by the old route, or ended mid-utterance when the
+            // engine stopped; a fresh one keeps results from blending the two.
+            this.recognitionTask?.Cancel();
+            this.StartRecognitionTaskLocked();
+        }
+        finally
+        {
+            this.rebuilding = false;
+        }
+    }
+
+    void StartEngineLocked(AVAudioEngine engine)
+    {
+        // Caller must hold stateLock.
+        var inputNode = engine.InputNode;
+
+        // Read the mic format only after the session is active and voice processing is applied, since
+        // both alter it. Installing a tap with a 0 Hz / 0-channel format is a native assertion, not an
+        // exception, so check it here: it happens when no input is available yet (mid route change) or
+        // the session couldn't be activated (for example, recording from the background without the
+        // audio background mode).
+        var recordingFormat = inputNode.GetBusOutputFormat(0);
+        if (recordingFormat.SampleRate <= 0 || recordingFormat.ChannelCount == 0)
+            throw new InvalidOperationException(
+                $"Microphone input format is invalid (sampleRate={recordingFormat.SampleRate}, channels={recordingFormat.ChannelCount}). " +
+                "The audio session may not be active, or no audio input is available."
+            );
+
+        // Install the tap once for the lifetime of the engine. The engine + tap stay alive across
+        // recognition-task re-arms; each new buffer is routed to whatever the current `request` is
+        // at the moment the tap fires, so the mic stays open even after SFSpeechRecognitionTask
+        // completes a single utterance.
+        var levelThrottle = new AudioLevelThrottle();
+
+        inputNode.InstallTapOnBus(0, 1024, recordingFormat, (buffer, when) =>
+        {
+            // The tap already has the mic buffers the recognizer consumes, so metering here
+            // costs nothing extra and works whether recognition is on-device or server-side.
+            if (levelThrottle.TryEmit(AppleAudioLevel.FromBuffer(buffer), out var level))
+                this.InputLevelChanged?.Invoke(this, level);
+
+            try { this.request?.Append(buffer); }
+            catch (Exception ex) { logger.LogDebug(ex, "Ignored buffer-append during request swap"); }
+        });
+
+        engine.Prepare();
+        engine.StartAndReturnError(out var engineError);
+        if (engineError != null)
+            throw new InvalidOperationException($"Failed to start audio engine: {engineError.LocalizedDescription}");
+
+#if !MACOS
+        var input = AVAudioSession.SharedInstance().CurrentRoute?.Inputs?.FirstOrDefault();
+        logger.LogDebug(
+            "Speech recognition audio started ({Rate}Hz/{Channels}ch, input={Input})",
+            recordingFormat.SampleRate,
+            recordingFormat.ChannelCount,
+            input?.PortType ?? "unknown"
+        );
+#endif
+    }
+
+    void FailLocked(string message, Exception ex)
+    {
+        // Caller must hold stateLock. Report and stop rather than leave IsListening true over a dead mic.
+        logger.LogError(ex, "{Message}", message);
+        this.Error?.Invoke(this, new SpeechRecognitionError(message, ex));
+        _ = this.Stop();
+    }
+
+    void RemoveObservers()
+    {
+        if (this.configObserver != null)
+        {
+            NSNotificationCenter.DefaultCenter.RemoveObserver(this.configObserver);
+            this.configObserver = null;
+        }
+        this.interruptionObserver?.Dispose();
+        this.interruptionObserver = null;
     }
 
     void StartRecognitionTaskLocked()

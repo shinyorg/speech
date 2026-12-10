@@ -18,9 +18,12 @@
         <!-- The official AG-UI .NET SDK: protocol types, and the HTTP/SSE client behind AddAgUiChatClient -->
         <PackageVersion Include="AGUI.Abstractions" Version="1.0.1"/>
         <PackageVersion Include="AGUI.Client" Version="1.0.1"/>
-        <PackageVersion Include="Shiny.DocumentDb.Sqlite" Version="14.1.0"/>
-        <!-- Pinned above what Microsoft.Data.Sqlite (via Shiny.DocumentDb.Sqlite) brings: 2.1.11 has advisory GHSA-2m69-gcr7-jv3q. -->
-        <PackageVersion Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.14"/>
+        <PackageVersion Include="Shiny.DocumentDb.Sqlite" Version="15.0.0"/>
+        <!--
+        Matches what Microsoft.Data.Sqlite 11 (via Shiny.DocumentDb.Sqlite 15) requires. An app gets one SQLitePCLRaw core,
+        so this can't go back to 2.x while DocumentDb is on 15. (2.1.11 had advisory GHSA-2m69-gcr7-jv3q.)
+        -->
+        <PackageVersion Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.5"/>
         <PackageVersion Include="OpenAI" Version="2.12.0"/>
         <PackageVersion Include="typecast-csharp" Version="0.3.7"/>
         <!-- Managed MP3 decoder for the Linux player: Linux has no system decoder to P/Invoke. -->
