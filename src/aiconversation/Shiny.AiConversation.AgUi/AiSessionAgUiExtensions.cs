@@ -13,7 +13,7 @@ namespace Shiny.AiConversation.AgUi;
 /// </summary>
 /// <remarks>
 /// <para>The session keeps its own history, so only the newest input is taken from the run: the last
-/// user message, an A2UI action (<c>forwardedProps.a2uiAction</c>), or the answers in <c>resume</c>.</para>
+/// user message (its text, and its image and document parts as <see cref="AgUiAttachments"/> takes them), an A2UI action (<c>forwardedProps.a2uiAction</c>), or the answers in <c>resume</c>.</para>
 /// <para>Mapping: reply text streams as text messages; tool calls (including the session's own) as
 /// tool call events with their results; <c>ask_user</c> questions end the run with an <c>interrupt</c>
 /// outcome whose metadata carries the choices, and resuming answers them; the <c>render_ui</c> tool
@@ -180,8 +180,9 @@ public static class AiSessionAgUiExtensions
             ], MessageSource.Typed);
         }
 
-        return input.Messages?.LastOrDefault() is AGUIUserMessage user && user.Content.ToString() is { Length: > 0 } text
-            ? AiInput.Text(text)
+        // text, or parts with images and documents (see AgUiAttachments)
+        return input.Messages?.LastOrDefault() is AGUIUserMessage user
+            ? AgUiAttachments.ToInput(user.Content)
             : null;
     }
 

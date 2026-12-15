@@ -46,8 +46,13 @@ static class MessageMapper
                                 userContents.Add(data);
                                 break;
 
-                            case ImagePart i:
+                            case ImagePart i when i.Attachment.MediaType.StartsWith("image/", StringComparison.OrdinalIgnoreCase):
                                 userContents.Add(new TextContent($"[image: {i.Description ?? "photo"}]"));
+                                break;
+
+                            case ImagePart i:
+                                // a document attached as binary (a PDF): named for what it is, not as a photo
+                                userContents.Add(new TextContent($"[file: {i.Description ?? "attachment"}]"));
                                 break;
                         }
                     }

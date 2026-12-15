@@ -153,6 +153,7 @@ public class FileAiAttachmentStore(string directory) : IAiAttachmentStore
         "image/webp" => ".webp",
         "image/heic" => ".heic",
         "image/gif" => ".gif",
+        "application/pdf" => ".pdf",
         _ => ""
     };
 }

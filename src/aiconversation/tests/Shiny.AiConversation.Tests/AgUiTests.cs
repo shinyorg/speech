@@ -150,4 +150,96 @@ public class AgUiTests
         await Assert.That(events.Count).IsEqualTo(2);
         await Assert.That(chat.Requests.Count).IsEqualTo(0);
     }
+
+    static RunAgentInput PartsRun(params AGUIInputContent[] parts) => new()
+    {
+        ThreadId = "t1",
+        RunId = "r1",
+        Messages = [new AGUIUserMessage { Id = "u1", Content = new AGUIContent(parts.ToList()) }]
+    };
+
+    [Test]
+    public async Task ImagePart_IsAttachedAndGoesToTheModel()
+    {
+        var (manager, _, chat) = TestHelpers.Create();
+        chat.Reply(Text("A cat."));
+        await using var session = await manager.Start();
+        byte[] png = [1, 2, 3, 4];
+
+        await Run(session, PartsRun(new AGUITextInputContent { Text = "What is this?" }, AgUiAttachments.Image(png, "image/png", "cat.png")));
+
+        var user = chat.Requests[0].Messages.Last(m => m.Role == ChatRole.User);
+        await Assert.That(user.Text).IsEqualTo("What is this?");
+        var data = user.Contents.OfType<DataContent>().Single();
+        await Assert.That(data.MediaType).IsEqualTo("image/png");
+        await Assert.That(data.Data.ToArray().SequenceEqual(png)).IsTrue();
+        var stored = (await session.GetMessages(null, 10)).Messages.Single(m => m.Role == MessageRole.User);
+        await Assert.That(stored.Parts.OfType<ImagePart>().Single().Description).IsEqualTo("cat.png");
+    }
+
+    [Test]
+    public async Task TextDocument_GoesToTheModelAsItsTextButIsNotDisplayed()
+    {
+        var (manager, _, chat) = TestHelpers.Create();
+        chat.Reply(Text("Two rows."));
+        await using var session = await manager.Start();
+
+        await Run(session, PartsRun(new AGUITextInputContent { Text = "How many rows?" }, AgUiAttachments.Document("a,b\n1,2\n"u8.ToArray(), "text/csv", "data.csv")));
+
+        var user = chat.Requests[0].Messages.Last(m => m.Role == ChatRole.User);
+        await Assert.That(user.Text).Contains("<file name=\"data.csv\" type=\"text/csv\">");
+        await Assert.That(user.Text).Contains("1,2");
+        await Assert.That(user.Contents.OfType<DataContent>().Count()).IsEqualTo(0);
+        var stored = (await session.GetMessages(null, 10)).Messages.Single(m => m.Role == MessageRole.User);
+        var displayed = stored.Parts.OfType<TextPart>().Where(t => t.Audience.HasFlag(Audience.Displayed)).Select(t => t.Text);
+        await Assert.That(String.Join("", displayed)).IsEqualTo("How many rows?");
+    }
+
+    [Test]
+    public async Task PdfDocument_GoesToTheModelAsData()
+    {
+        var (manager, _, chat) = TestHelpers.Create();
+        chat.Reply(Text("A report."));
+        await using var session = await manager.Start();
+
+        await Run(session, PartsRun(AgUiAttachments.Document("%PDF-1.7"u8.ToArray(), "application/pdf", "report.pdf")));
+
+        var user = chat.Requests[0].Messages.Last(m => m.Role == ChatRole.User);
+        await Assert.That(user.Contents.OfType<DataContent>().Single().MediaType).IsEqualTo("application/pdf");
+    }
+
+    [Test]
+    public async Task AFileWithoutText_IsStillATurn()
+    {
+        var (manager, _, chat) = TestHelpers.Create();
+        chat.Reply(Text("Nice photo."));
+        await using var session = await manager.Start();
+
+        var events = await Run(session, PartsRun(AgUiAttachments.Image(new byte[] { 9 }, "image/jpeg", "me.jpg")));
+
+        await Assert.That(chat.Requests.Count).IsEqualTo(1);
+        await Assert.That(events.OfType<TextMessageContentEvent>().Any()).IsTrue();
+    }
+
+    [Test]
+    public async Task UrlSources_AreLeftToTheFrontEnd()
+    {
+        var (manager, _, chat) = TestHelpers.Create();
+        await using var session = await manager.Start();
+
+        var events = await Run(session, PartsRun(new AGUIImageInputContent { Source = new AGUIInputContentUrlSource { Value = "https://example.com/a.png" } }));
+
+        await Assert.That(chat.Requests.Count).IsEqualTo(0);
+        await Assert.That(events.Count).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task TextMediaTypes_AreReadAsText()
+    {
+        await Assert.That(AgUiAttachments.IsText("text/markdown; charset=utf-8")).IsTrue();
+        await Assert.That(AgUiAttachments.IsText("application/json")).IsTrue();
+        await Assert.That(AgUiAttachments.IsText("application/ld+json")).IsTrue();
+        await Assert.That(AgUiAttachments.IsText("application/pdf")).IsFalse();
+        await Assert.That(AgUiAttachments.IsText("image/png")).IsFalse();
+    }
 }
