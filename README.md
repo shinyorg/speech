@@ -472,6 +472,26 @@ var stream = await audio.Source.StartCaptureAsync(new AudioCaptureOptions { Inpu
 It is honoured on macOS, Windows and Linux; on iOS/Mac Catalyst and Android it becomes the preferred
 input, and the route follows.
 
+`InputDevices` takes several in order of preference: the first one connected when capture starts is
+used, the default when none is. It wins over `InputDevice` when it has any entry; `InputDevice` is a
+one-item list. `AudioDevicePreference` is the rule, the same on every platform.
+
+```csharp
+await recorder.StartAsync(new AudioRecordingOptions { InputDevices = [usbMic, headset] });
+```
+
+#### Playing to a chosen speaker
+
+`GetOutputs()` lists the speakers (macOS, Windows, Linux and Android; iOS and Mac Catalyst only the
+current route). `AudioPlaybackOptions.OutputDevices` plays a clip to the first of them connected, else
+the default: macOS through `AVAudioPlayer.CurrentDevice`, Windows `MediaPlayer.AudioDevice`, Android 9+
+the player's preferred device, Linux the sink by name. iOS and Mac Catalyst follow the session's route,
+and the browser ignores it.
+
+```csharp
+await player.PlayAsync(stream, new AudioPlaybackOptions { OutputDevices = [usbSpeaker] });
+```
+
 #### Classifying the route
 
 `AudioDevice.Type` normalizes the OS route into `AudioDeviceType` — including wired: `WiredHeadphones`
@@ -817,6 +837,27 @@ await stt.Start(new SpeechRecognitionOptions
 {
     DeactivateAudioSessionOnStop = false   // keep the CarPlay route between turns
 });
+```
+
+### Choosing the microphone and the speaker
+
+`SpeechRecognitionOptions.InputDevices` takes microphones from `IAudioDevices.GetInputs()` (register it with
+`AddAudioDevices()`) in order of preference: the first one connected when recognition starts is used, the default
+when none is. Every cloud provider captures from it, and so does the native macOS recognizer (on iOS and Mac Catalyst
+it is the session's preferred input). The Android, Windows and browser recognizers open the microphone themselves
+and always listen to the default; use a cloud provider there.
+
+`TextToSpeechOptions.OutputDevices` does the same for speakers from `GetOutputs()`. Every cloud voice plays through
+`IAudioPlayer` with them (see *Playing to a chosen speaker*), the native macOS synthesizer points its engine's
+output at the device, and the native Windows synthesizer sets its `MediaPlayer.AudioDevice`. iOS and Mac Catalyst
+follow the session's route; Android's `TextToSpeech` and the browser ignore it.
+
+```csharp
+var mics = devices.GetInputs().Where(d => d.Type == AudioDeviceType.Usb).ToList();
+await stt.Start(new SpeechRecognitionOptions { InputDevices = mics });
+
+var speakers = devices.GetOutputs().Where(d => d.Type == AudioDeviceType.Usb).ToList();
+await tts.SpeakAsync("Hello", new TextToSpeechOptions { OutputDevices = speakers });
 ```
 
 ### Linux

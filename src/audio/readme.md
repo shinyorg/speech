@@ -125,6 +125,40 @@ var pcm = await audioSource.StartCaptureAsync(new AudioCaptureOptions { InputDev
 
 A microphone unplugged since it was listed falls back to the system default rather than failing.
 
+### A preference list
+
+`InputDevices` takes several microphones in order of preference: the first one connected when capture
+starts is used, and the system default when none of them is. `InputDevice` is the same as a one-item
+list; when `InputDevices` has any entry it wins and `InputDevice` is ignored. The rule is
+`AudioDevicePreference` (`Ordered`, `FirstConnected`), shared by every platform.
+
+```csharp
+await recorder.StartAsync(new AudioRecordingOptions { InputDevices = [usbMic, headset] });
+var pcm = await audioSource.StartCaptureAsync(new AudioCaptureOptions { InputDevices = [usbMic, headset] });
+```
+
+## Choosing the speaker
+
+`GetOutputs()` lists the speakers (`CurrentOutput` the system default). Play a clip to the first of
+them connected with `AudioPlaybackOptions.OutputDevices`, the same rule as the microphones:
+
+```csharp
+var speakers = devices.GetOutputs().Where(x => x.Type == AudioDeviceType.Usb).ToList();
+await using var playback = await player.StartAsync(stream, new AudioPlaybackOptions { OutputDevices = speakers });
+```
+
+| Platform | Outputs from | Playback to a chosen output |
+| --- | --- | --- |
+| macOS | CoreAudio devices with output streams (UID as `Id`) | `AVAudioPlayer.CurrentDevice` |
+| Windows | Device enumeration (`MediaDevice.GetAudioRenderSelector`) | `MediaPlayer.AudioDevice` |
+| Linux | PulseAudio/PipeWire sinks, ALSA hints | The sink / PCM by name |
+| Android 9+ | `AudioManager` output devices | `MediaPlayer` preferred device |
+| iOS / Mac Catalyst | The current route only | Ignored: playback follows the session's route |
+| Browser | None | Ignored |
+
+An `IAudioPlayer` written before the options existed keeps working: the interface's default
+implementation ignores them and plays to the default.
+
 > **Do not put effects on audio bound for speech recognition** — they destroy recognition and
 > wake-word accuracy.
 

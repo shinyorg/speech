@@ -58,7 +58,15 @@ public class AppleAudioDevices : IAudioDevices, IDisposable
     public IReadOnlyList<AudioDevice> GetOutputs()
     {
 #if MACOS
-        return [];
+        try
+        {
+            return MacAudioHardware.GetOutputs();
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to enumerate macOS audio outputs");
+            return [];
+        }
 #else
         // iOS surfaces only the *active* output route's ports — full discovery is owned by the OS
         // route picker. So the outputs we list are, by definition, the current one(s).
@@ -69,7 +77,7 @@ public class AppleAudioDevices : IAudioDevices, IDisposable
     }
 
     public AudioDevice? CurrentInput => GetInputs().FirstOrDefault(d => d.IsCurrent);
-    public AudioDevice? CurrentOutput => GetOutputs().FirstOrDefault();
+    public AudioDevice? CurrentOutput => GetOutputs().FirstOrDefault(d => d.IsCurrent);
 
     // AVRoutePickerView must live in the visual tree, so the app hosts the picker button; a service
     // can't present it standalone. No-op here (documented on the interface).

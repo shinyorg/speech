@@ -13,6 +13,7 @@
 
     <ItemGroup>
         <ProjectReference Include="../../Shiny.Speech/Shiny.Speech.csproj"/>
+        <ProjectReference Include="../../Shiny.Speech.Cloud/Shiny.Speech.Cloud.csproj"/>
         <ProjectReference Include="../../Shiny.Speech.Whisper/Shiny.Speech.Whisper.csproj"/>
         <ProjectReference Include="../../Shiny.Speech.Parakeet/Shiny.Speech.Parakeet.csproj"/>
     </ItemGroup>

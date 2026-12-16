@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Shiny.Audio.Infrastructure;
+using Windows.Devices.Enumeration;
 using Windows.Media.Core;
 using Windows.Media.Playback;
 using Windows.Storage.Streams;
@@ -48,13 +49,22 @@ public class WindowsAudioPlayer(ILogger<WindowsAudioPlayer> logger) : IAudioPlay
         remove => this.volumeChanged -= value;
     }
 
-    public async Task<IAudioPlayback> StartAsync(Stream audioStream, CancellationToken cancellationToken = default)
+    public Task<IAudioPlayback> StartAsync(Stream audioStream, CancellationToken cancellationToken = default)
+        => this.StartAsync(audioStream, AudioPlaybackOptions.None, cancellationToken);
+
+    /// <summary>Plays the stream to the first of the options' speakers still present (<c>MediaPlayer.AudioDevice</c>), else the default.</summary>
+    public async Task<IAudioPlayback> StartAsync(Stream audioStream, AudioPlaybackOptions options, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(options);
         var ras = new InMemoryRandomAccessStream();
         await audioStream.CopyToAsync(ras.AsStreamForWrite(), cancellationToken);
         ras.Seek(0);
 
-        return StartCore(MediaSource.CreateFromStream(ras, "audio/mpeg"), null, cancellationToken);
+        var preferred = options.PreferredOutputs;
+        var device = await WindowsAudioDevices.FirstConnectedAsync(preferred);
+        if (preferred.Count > 0 && device == null)
+            logger.LogDebug("None of the chosen outputs is available; playing to the default render device");
+        return StartCore(MediaSource.CreateFromStream(ras, "audio/mpeg"), null, cancellationToken, device);
     }
 
     public Task<IAudioPlayback> StartAsync(string source, CancellationToken cancellationToken = default)
@@ -64,10 +74,12 @@ public class WindowsAudioPlayer(ILogger<WindowsAudioPlayer> logger) : IAudioPlay
         return Task.FromResult(StartCore(MediaSource.CreateFromUri(uri), source, cancellationToken));
     }
 
-    IAudioPlayback StartCore(IMediaPlaybackSource mediaSource, string? source, CancellationToken cancellationToken)
+    IAudioPlayback StartCore(IMediaPlaybackSource mediaSource, string? source, CancellationToken cancellationToken, DeviceInformation? device = null)
     {
         // One MediaPlayer per clip — Windows mixes them itself, so overlapping clips just work.
         var mediaPlayer = new MediaPlayer { Source = mediaSource };
+        if (device != null)
+            mediaPlayer.AudioDevice = device;
         var playback = this.playbacks.Create(source);
 
         void OnMediaEnded(MediaPlayer sender, object args) => playback.Complete();

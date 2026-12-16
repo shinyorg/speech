@@ -65,7 +65,10 @@ public class CloudSpeechToText : ISpeechToTextService
         lastKeywordFinalTime = default;
         cts = new CancellationTokenSource();
 
-        var audioStream = await audioSource.StartCaptureAsync(options.AudioProcessing, cts.Token);
+        var audioStream = await audioSource.StartCaptureAsync(
+            new AudioCaptureOptions { Processing = options.AudioProcessing, InputDevices = options.InputDevices },
+            cts.Token
+        );
         IsListening = true;
         logger.LogDebug("Audio capture started for cloud speech recognition");
 

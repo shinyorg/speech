@@ -35,7 +35,25 @@ public record AudioCaptureOptions
     /// the system default input. Honoured on macOS, Windows and Linux (and as the preferred input on
     /// iOS/Mac Catalyst and Android); a device that has since gone away falls back to the default.
     /// </summary>
+    /// <remarks>
+    /// A shortcut for a one-item <see cref="InputDevices"/>: when <see cref="InputDevices"/> has any entry it wins and
+    /// this is ignored.
+    /// </remarks>
     public AudioDevice? InputDevice { get; init; }
+
+    /// <summary>
+    /// The microphones to capture from in order of preference, each one of <see cref="IAudioDevices.GetInputs"/>: the
+    /// first one connected when capture starts is used, and the system default when none of them is (see
+    /// <see cref="AudioDevicePreference"/>). <c>null</c> or empty falls back to <see cref="InputDevice"/>. Honoured on
+    /// macOS, Windows, Linux and Android, and as the preferred input on iOS / Mac Catalyst; ignored in the browser.
+    /// </summary>
+    public IReadOnlyList<AudioDevice>? InputDevices { get; init; }
+
+    /// <summary>
+    /// The preference list capture works from: <see cref="InputDevices"/> when it has any entry, else
+    /// <see cref="InputDevice"/> as a one-item list, else empty (the system default).
+    /// </summary>
+    public IReadOnlyList<AudioDevice> PreferredInputs => AudioDevicePreference.Ordered(this.InputDevices, this.InputDevice);
 
     /// <summary>Capture raw input with no processing and no effects.</summary>
     public static AudioCaptureOptions None => new();

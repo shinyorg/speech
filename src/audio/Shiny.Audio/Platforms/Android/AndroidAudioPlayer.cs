@@ -81,8 +81,16 @@ public class AndroidAudioPlayer(ILogger<AndroidAudioPlayer> logger) : IAudioPlay
         this.volumeChanged?.Invoke(this, max <= 0 ? 0f : step / (float)max);
     }
 
-    public async Task<IAudioPlayback> StartAsync(Stream audioStream, CancellationToken cancellationToken = default)
+    public Task<IAudioPlayback> StartAsync(Stream audioStream, CancellationToken cancellationToken = default)
+        => this.StartAsync(audioStream, AudioPlaybackOptions.None, cancellationToken);
+
+    /// <summary>
+    /// Plays the stream with the first of the options' speakers still present as the player's preferred device
+    /// (Android 9 and later; earlier, the system's route).
+    /// </summary>
+    public async Task<IAudioPlayback> StartAsync(Stream audioStream, AudioPlaybackOptions options, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(options);
         var header = new byte[16];
         var headerRead = 0;
         while (headerRead < header.Length)
@@ -112,6 +120,8 @@ public class AndroidAudioPlayer(ILogger<AndroidAudioPlayer> logger) : IAudioPlay
             mediaPlayer = new MediaPlayer();
             await mediaPlayer.SetDataSourceAsync(tempFile);
             mediaPlayer.Prepare();
+            if (OperatingSystem.IsAndroidVersionAtLeast(28) && AndroidAudioMonitor.FirstConnected(GetDevicesTargets.Outputs, options.PreferredOutputs) is { } output)
+                mediaPlayer.SetPreferredDevice(output);
 
             // The temp file backs this clip only, so it is deleted with the clip rather than with
             // the player — concurrent clips each own their own file.

@@ -105,8 +105,16 @@ public class AppleAudioPlayer(ILogger<AppleAudioPlayer> logger) : IAudioPlayer
     }
 #endif
 
-    public async Task<IAudioPlayback> StartAsync(Stream audioStream, CancellationToken cancellationToken = default)
+    public Task<IAudioPlayback> StartAsync(Stream audioStream, CancellationToken cancellationToken = default)
+        => this.StartAsync(audioStream, AudioPlaybackOptions.None, cancellationToken);
+
+    /// <summary>
+    /// Plays the stream to the first connected of the options' speakers on macOS. iOS and Mac Catalyst have no per-player
+    /// device: playback follows the audio session's route there, and the options' speakers are ignored.
+    /// </summary>
+    public async Task<IAudioPlayback> StartAsync(Stream audioStream, AudioPlaybackOptions options, CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(options);
         using var ms = new MemoryStream();
         await audioStream.CopyToAsync(ms, cancellationToken);
 
@@ -114,6 +122,13 @@ public class AppleAudioPlayer(ILogger<AppleAudioPlayer> logger) : IAudioPlayer
         if (native == null)
             throw new InvalidOperationException("Failed to create audio player from data");
 
+#if MACOS
+        // AVAudioPlayer plays to the system default unless it's given a device's UID, before it plays.
+        if (MacAudioHardware.FirstConnectedOutputUid(options.PreferredOutputs) is { } uid)
+            native.CurrentDevice = uid;
+        else if (options.PreferredOutputs.Count > 0)
+            logger.LogDebug("None of the chosen outputs is connected; playing to the system default");
+#endif
         return StartCore(native, null, cancellationToken);
     }
 

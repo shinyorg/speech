@@ -79,6 +79,13 @@ public record AudioRecordingOptions
     /// </summary>
     public AudioDevice? InputDevice { get; init; }
 
+    /// <summary>
+    /// The microphones to record from in order of preference: the first one connected is used, the system default
+    /// when none is. Wins over <see cref="InputDevice"/> when it has any entry. Passed through to the capture session as
+    /// <see cref="AudioCaptureOptions.InputDevices"/>.
+    /// </summary>
+    public IReadOnlyList<AudioDevice>? InputDevices { get; init; }
+
     /// <summary>Platform voice processing (echo cancellation, noise suppression, AGC) for the capture session.</summary>
     public AudioProcessingOptions? Processing { get; init; }
 

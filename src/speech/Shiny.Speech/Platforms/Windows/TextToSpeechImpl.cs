@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.Extensions.Logging;
+using Shiny.Audio;
 using Windows.Media.Core;
 using Windows.Media.Playback;
 using Windows.Media.SpeechSynthesis;
@@ -71,6 +72,12 @@ public class TextToSpeechImpl(ILogger<TextToSpeechImpl> logger) : ITextToSpeechS
 
         mediaPlayer = new MediaPlayer();
         mediaPlayer.Source = MediaSource.CreateFromStream(stream, stream.ContentType);
+        // Through the first of the speakers asked for that's still present, else the default render device.
+        var preferred = AudioDevicePreference.Ordered(options.OutputDevices);
+        if (await WindowsAudioDevices.FirstConnectedAsync(preferred) is { } device)
+            mediaPlayer.AudioDevice = device;
+        else if (preferred.Count > 0)
+            logger.LogDebug("None of the chosen outputs is available; speaking through the default render device");
 
         mediaPlayer.MediaEnded += (_, _) => tcs.TrySetResult();
         mediaPlayer.MediaFailed += (_, args) =>

@@ -37,7 +37,15 @@ public class LinuxAudioPlayer : IAudioPlayer, IDisposable
     public event EventHandler<double>? AudioLevelChanged;
 
     public Task<IAudioPlayback> StartAsync(Stream audioStream, CancellationToken cancellationToken = default)
-        => this.StartCoreAsync(audioStream, null, cancellationToken);
+        => this.StartCoreAsync(audioStream, null, null, cancellationToken);
+
+    /// <summary>Plays the stream to the first of the options' speakers connected (a PulseAudio sink or ALSA PCM), else the default.</summary>
+    public Task<IAudioPlayback> StartAsync(Stream audioStream, AudioPlaybackOptions options, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var device = LinuxAudioDevices.FirstConnected(AudioDeviceIo.Output, options.PreferredOutputs)?.Id;
+        return this.StartCoreAsync(audioStream, null, device, cancellationToken);
+    }
 
     public async Task<IAudioPlayback> StartAsync(string source, CancellationToken cancellationToken = default)
     {
@@ -49,14 +57,14 @@ public class LinuxAudioPlayer : IAudioPlayer, IDisposable
         {
             var bytes = await PlaybackSource.DownloadAsync(source, cancellationToken).ConfigureAwait(false);
             using var ms = new MemoryStream(bytes);
-            return await this.StartCoreAsync(ms, source, cancellationToken).ConfigureAwait(false);
+            return await this.StartCoreAsync(ms, source, null, cancellationToken).ConfigureAwait(false);
         }
 
         await using var fs = File.OpenRead(source);
-        return await this.StartCoreAsync(fs, source, cancellationToken).ConfigureAwait(false);
+        return await this.StartCoreAsync(fs, source, null, cancellationToken).ConfigureAwait(false);
     }
 
-    async Task<IAudioPlayback> StartCoreAsync(Stream audioStream, string? source, CancellationToken cancellationToken)
+    async Task<IAudioPlayback> StartCoreAsync(Stream audioStream, string? source, string? device, CancellationToken cancellationToken)
     {
         var decoded = await AudioDecoder.DecodeAsync(audioStream, cancellationToken).ConfigureAwait(false);
         var playback = this.playbacks.Create(source);
@@ -71,7 +79,7 @@ public class LinuxAudioPlayer : IAudioPlayer, IDisposable
         // One backend stream per clip: PulseAudio/PipeWire mixes them, and so does ALSA through dmix.
         // Opened at the decoded file's own rate — the backend resamples to the hardware rate, so
         // there is no resampler in this library.
-        var pcm = PcmStream.OpenPlayback(decoded.SampleRate, decoded.Channels, null);
+        var pcm = PcmStream.OpenPlayback(decoded.SampleRate, decoded.Channels, device);
         var cts = new CancellationTokenSource();
 
         this.logger.LogDebug(

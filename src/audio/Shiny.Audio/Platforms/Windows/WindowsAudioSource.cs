@@ -43,13 +43,12 @@ public class WindowsAudioSource(ILogger<WindowsAudioSource> logger) : IAudioSour
 
         audioGraph = graphResult.Graph;
 
-        // A chosen microphone is opened by its device id; one unplugged since it was listed falls back
-        // to the default capture device rather than failing the recording.
-        var device = options.InputDevice is { } chosen
-            ? await WindowsAudioDevices.FindInputAsync(chosen.Id)
-            : null;
-        if (options.InputDevice != null && device == null)
-            logger.LogDebug("Chosen input {Device} is not available; using the default capture device", options.InputDevice.Name);
+        // The first chosen microphone still present is opened by its device id; with none of them there,
+        // the default capture device is used rather than failing the recording.
+        var preferred = options.PreferredInputs;
+        var device = await WindowsAudioDevices.FirstConnectedAsync(preferred);
+        if (preferred.Count > 0 && device == null)
+            logger.LogDebug("None of the chosen inputs is available; using the default capture device");
 
         var inputResult = device == null
             ? await audioGraph.CreateDeviceInputNodeAsync(captureCategory, encoding)

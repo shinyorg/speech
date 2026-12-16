@@ -52,7 +52,12 @@ public class CloudTextToSpeech : ITextToSpeechService
         var audioStream = await provider.SynthesizeAsync(text, options, cancellationToken);
 
         logger.LogDebug("Playing synthesized audio");
-        var playback = await audioPlayer.StartAsync(audioStream, cancellationToken);
+        // Through the speakers asked for: the player plays to the first of them connected, else the default.
+        var playback = await audioPlayer.StartAsync(
+            audioStream,
+            new AudioPlaybackOptions { OutputDevices = options?.OutputDevices },
+            cancellationToken
+        );
         this.utterance = playback;
 
         try

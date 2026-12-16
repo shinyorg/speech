@@ -86,7 +86,8 @@ public class AudioRecorder(IAudioSource source, ILogger<AudioRecorder> logger) :
     static AudioCaptureOptions CaptureOptionsFor(AudioRecordingOptions options) => new()
     {
         Processing = options.Processing,
-        InputDevice = options.InputDevice
+        InputDevice = options.InputDevice,
+        InputDevices = options.InputDevices
     };
 
     async Task DrainAsync(Stream stream, AudioRecordingOptions options, CancellationToken token)

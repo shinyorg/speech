@@ -49,8 +49,15 @@ public class WindowsAudioDevices : IAudioDevices, IDisposable
     /// <summary>No-op. Windows routes output from its own sound settings and the volume flyout.</summary>
     public Task ShowOutputPicker() => Task.CompletedTask;
 
-    /// <summary>The capture device behind an <see cref="AudioDevice.Id"/>, or null when it is no longer present.</summary>
-    internal static async Task<DeviceInformation?> FindInputAsync(string id)
+    /// <summary>
+    /// The device behind the first of <paramref name="preferred"/> still present, by
+    /// <see cref="AudioDevicePreference"/>'s rule; null for the system default.
+    /// </summary>
+    internal static Task<DeviceInformation?> FirstConnectedAsync(IReadOnlyList<AudioDevice> preferred)
+        => AudioDevicePreference.FirstConnectedAsync(preferred, device => FindAsync(device.Id));
+
+    /// <summary>The capture or render device behind an <see cref="AudioDevice.Id"/>, or null when it is no longer present.</summary>
+    internal static async Task<DeviceInformation?> FindAsync(string id)
     {
         try
         {

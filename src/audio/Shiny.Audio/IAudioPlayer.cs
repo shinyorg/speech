@@ -16,6 +16,18 @@ public interface IAudioPlayer : IAsyncDisposable
     Task<IAudioPlayback> StartAsync(Stream audioStream, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Start an audio stream (e.g. MP3) as <see cref="StartAsync(Stream, CancellationToken)"/> does, played as the
+    /// options say: to the first connected of <see cref="AudioPlaybackOptions.OutputDevices"/>.
+    /// </summary>
+    /// <remarks>
+    /// Every player in this library honours the options where its platform can (see
+    /// <see cref="AudioPlaybackOptions.OutputDevices"/>). A player written before the options existed ignores them and
+    /// plays to the system default, which is what this default implementation does.
+    /// </remarks>
+    Task<IAudioPlayback> StartAsync(Stream audioStream, AudioPlaybackOptions options, CancellationToken cancellationToken = default)
+        => this.StartAsync(audioStream, cancellationToken);
+
+    /// <summary>
     /// Start audio from a remote URL (<c>http</c>/<c>https</c>) or a local file path and return as
     /// soon as it is playing, with a handle you can stop on its own. The platform determines how to
     /// load the source — you never need to build a platform-specific file URI.
@@ -35,6 +47,16 @@ public interface IAudioPlayer : IAsyncDisposable
     async Task PlayAsync(Stream audioStream, CancellationToken cancellationToken = default)
     {
         await using var playback = await this.StartAsync(audioStream, cancellationToken).ConfigureAwait(false);
+        await playback.Completion.ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Play an audio stream as the options say (see <see cref="StartAsync(Stream, AudioPlaybackOptions, CancellationToken)"/>)
+    /// and wait for it to finish, stop, or be cancelled.
+    /// </summary>
+    async Task PlayAsync(Stream audioStream, AudioPlaybackOptions options, CancellationToken cancellationToken = default)
+    {
+        await using var playback = await this.StartAsync(audioStream, options, cancellationToken).ConfigureAwait(false);
         await playback.Completion.ConfigureAwait(false);
     }
 

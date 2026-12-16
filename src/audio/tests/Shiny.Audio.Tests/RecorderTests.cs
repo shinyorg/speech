@@ -163,6 +163,22 @@ public class AudioRecorderTests
     }
 
     [Test]
+    public async Task PassesThePreferredMicrophonesToTheSource()
+    {
+        var recorder = Create(SignalMath.Sine(440, 3200), out var source);
+        var path = TempPath("take.wav");
+        var usb = new AudioDevice("usb-mic", "USB Microphone", AudioDeviceIo.Input, AudioDeviceType.Usb, false);
+        var headset = new AudioDevice("headset", "Headset", AudioDeviceIo.Input, AudioDeviceType.Bluetooth, false);
+
+        await RecordAsync(recorder, new AudioRecordingOptions { Path = path, InputDevices = [usb, headset] }, 6400);
+
+        await Assert.That(source.LastOptions).IsNotNull();
+        await Assert.That(source.LastOptions!.PreferredInputs).IsEquivalentTo(new[] { usb, headset });
+
+        Directory.Delete(Path.GetDirectoryName(path)!, true);
+    }
+
+    [Test]
     public async Task NoMicrophone_LeavesTheSystemDefault()
     {
         var recorder = Create(SignalMath.Sine(440, 3200), out var source);

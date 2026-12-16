@@ -21,6 +21,7 @@ public class SpeechToTextImpl(ILogger<SpeechToTextImpl> logger) : ISpeechToTextS
     bool preferOnDevice;
     bool deactivateSessionOnStop = true;
     AudioProcessingOptions processing = AudioProcessingOptions.VoiceChat;
+    IReadOnlyList<AudioDevice> inputDevices = [];
 
     // A route change (CarPlay connecting, a headset, Bluetooth HFP) stops AVAudioEngine and can change the
     // input format; an interruption (a call, Siri, a navigation prompt in CarPlay) deactivates the session.
@@ -120,6 +121,7 @@ public class SpeechToTextImpl(ILogger<SpeechToTextImpl> logger) : ISpeechToTextS
 
             this.processing = processing;
             this.deactivateSessionOnStop = options.DeactivateAudioSessionOnStop;
+            this.inputDevices = AudioDevicePreference.Ordered(options.InputDevices);
 
 #if !MACOS
             this.ConfigureAudioSession();
@@ -134,6 +136,14 @@ public class SpeechToTextImpl(ILogger<SpeechToTextImpl> logger) : ISpeechToTextS
                 if (!this.audioEngine.InputNode.SetVoiceProcessingEnabled(true, out var voiceProcessingError))
                     logger.LogWarning("Failed to enable voice processing (AEC/NS/AGC): {Error}", voiceProcessingError?.LocalizedDescription);
             }
+
+#if MACOS
+            // The input node listens to the system default unless its I/O unit is pointed elsewhere, which has to
+            // happen before the format is read and the engine is prepared, and after voice processing, since enabling
+            // that swaps the unit underneath the node.
+            if (this.inputDevices.Count > 0)
+                this.SelectInputDevice(this.audioEngine.InputNode, this.inputDevices);
+#endif
 
             try
             {
@@ -194,6 +204,7 @@ public class SpeechToTextImpl(ILogger<SpeechToTextImpl> logger) : ISpeechToTextS
             this.request = null;
             this.audioEngine = null;
             this.speechRecognizer = null;
+            this.inputDevices = [];
 
 #if !MACOS
             // Deactivating hands the audio route back (other apps' audio resumes), but on CarPlay it also
@@ -248,6 +259,17 @@ public class SpeechToTextImpl(ILogger<SpeechToTextImpl> logger) : ISpeechToTextS
         audioSession.SetActive(true, AVAudioSessionSetActiveOptions.NotifyOthersOnDeactivation, out var activeError);
         if (activeError != null)
             throw new InvalidOperationException($"Failed to activate audio session: {activeError.LocalizedDescription}");
+
+        // iOS routes by preference rather than by device: the session takes the first chosen port it still has as its
+        // preferred input, and the route follows. Same as AppleAudioSource.
+        if (this.inputDevices.Count > 0)
+        {
+            var port = AppleAudioRoutes.FirstAvailableInput(audioSession, this.inputDevices);
+            if (port != null)
+                audioSession.SetPreferredInput(port, out _);
+            else
+                logger.LogDebug("None of the chosen inputs is available; using the current route");
+        }
     }
 
     void OnInterruption(AVAudioSessionInterruptionType type)
@@ -277,6 +299,20 @@ public class SpeechToTextImpl(ILogger<SpeechToTextImpl> logger) : ISpeechToTextS
                 this.FailLocked("Speech recognition could not resume after an audio interruption", ex);
             }
         }
+    }
+#endif
+
+#if MACOS
+    /// <summary>Points the input node at the first chosen microphone connected, or leaves it on the system default when none is.</summary>
+    void SelectInputDevice(AVAudioInputNode inputNode, IReadOnlyList<AudioDevice> preferred)
+    {
+        if (!MacAudioHardware.SelectFirstConnected(inputNode.AudioUnit, preferred, out var device, out var status))
+        {
+            logger.LogDebug("None of the chosen inputs is connected; using the system default");
+            return;
+        }
+        if (status != AudioUnit.AudioUnitStatus.OK)
+            logger.LogWarning("Failed to select input {Device} ({Status}); using the system default", device!.Name, status);
     }
 #endif
 

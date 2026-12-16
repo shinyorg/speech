@@ -49,6 +49,33 @@ public class LinuxAudioDevices(ILogger<LinuxAudioDevices> logger) : IAudioDevice
         }
     }
 
+    /// <summary>
+    /// The first of <paramref name="preferred"/> connected now, by <see cref="AudioDevicePreference"/>'s rule; null for
+    /// the default. Where the devices can't be listed at all, the first preferred is opened directly, as a single chosen
+    /// device always was.
+    /// </summary>
+    internal static AudioDevice? FirstConnected(AudioDeviceIo io, IReadOnlyList<AudioDevice> preferred)
+    {
+        if (preferred.Count == 0)
+            return null;
+
+        IReadOnlyList<AudioDevice> connected;
+        try
+        {
+            connected = PcmStream.Backend switch
+            {
+                LinuxAudioBackend.PulseAudio => GetPulseDevices(io),
+                LinuxAudioBackend.Alsa => GetAlsaDevices(io),
+                _ => []
+            };
+        }
+        catch
+        {
+            connected = [];
+        }
+        return connected.Count == 0 ? preferred[0] : AudioDevicePreference.FirstConnected(preferred, connected);
+    }
+
     IReadOnlyList<AudioDevice> GetDevices(AudioDeviceIo io)
     {
         try

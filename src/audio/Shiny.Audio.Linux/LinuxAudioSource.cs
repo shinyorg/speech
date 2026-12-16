@@ -89,15 +89,16 @@ public class LinuxAudioSource(ILogger<LinuxAudioSource> logger) : IAudioSource
     }
 
     /// <summary>
-    /// A chosen microphone wins: its <see cref="AudioDevice.Id"/> is the PulseAudio source (or ALSA
-    /// PCM) name, which both backends open directly. Otherwise, PulseAudio exposes voice processing
+    /// A chosen microphone wins, the first of them connected (see <see cref="LinuxAudioDevices.FirstConnected"/>):
+    /// its <see cref="AudioDevice.Id"/> is the PulseAudio source (or ALSA PCM) name, which both backends open
+    /// directly. Otherwise, PulseAudio exposes voice processing
     /// as a separate virtual source published by <c>module-echo-cancel</c>, so honouring the request
     /// means selecting that source when the user has loaded the module. Where it isn't loaded we
     /// capture raw, matching the best-effort contract on <see cref="AudioProcessingOptions"/>.
     /// </summary>
     static string? ResolveCaptureDevice(AudioCaptureOptions options)
     {
-        if (options.InputDevice is { } chosen)
+        if (LinuxAudioDevices.FirstConnected(AudioDeviceIo.Input, options.PreferredInputs) is { } chosen)
             return chosen.Id;
 
         var processing = options.Processing;

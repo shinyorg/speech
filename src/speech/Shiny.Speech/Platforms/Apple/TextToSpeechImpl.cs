@@ -2,6 +2,7 @@ using System.Globalization;
 using AVFoundation;
 using Foundation;
 using Microsoft.Extensions.Logging;
+using Shiny.Audio;
 
 namespace Shiny.Speech;
 
@@ -16,6 +17,12 @@ public class TextToSpeechImpl(ILogger<TextToSpeechImpl> logger) : ITextToSpeechS
     TaskCompletionSource? writeTcs;
     int scheduledBuffers;
     bool writeCompleted;
+#if MACOS
+    // The speaker the engine plays to (a CoreAudio UID), or null for the system default. An engine built for one
+    // speaker is let go when the next utterance asks for another, since its output unit is pointed only as it's made.
+    string? engineOutput;
+    string? wantedOutput;
+#endif
 
     public bool IsSupported => true;
     public bool IsSpeaking => (playerNode?.Playing ?? false) || synthesizer.Speaking;
@@ -56,6 +63,9 @@ public class TextToSpeechImpl(ILogger<TextToSpeechImpl> logger) : ITextToSpeechS
 
         var utterance = BuildUtterance(text, options);
         ConfigureAudioSession();
+#if MACOS
+        this.ChooseOutput(AudioDevicePreference.Ordered(options.OutputDevices));
+#endif
 
         var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         writeTcs = tcs;
@@ -123,6 +133,52 @@ public class TextToSpeechImpl(ILogger<TextToSpeechImpl> logger) : ITextToSpeechS
 #endif
     }
 
+#if MACOS
+    /// <summary>
+    /// The speaker this utterance plays to: the first of <paramref name="preferred"/> connected, else the system default.
+    /// An engine already pointed elsewhere is let go, and the next buffer builds one pointed here.
+    /// </summary>
+    void ChooseOutput(IReadOnlyList<AudioDevice> preferred)
+    {
+        var uid = MacAudioHardware.FirstConnectedOutputUid(preferred);
+        if (uid == null && preferred.Count > 0)
+            logger.LogDebug("None of the chosen outputs is connected; speaking through the system default");
+
+        lock (engineLock)
+        {
+            this.wantedOutput = uid;
+            if (engine == null || this.engineOutput == uid)
+                return;
+
+            try { playerNode?.Stop(); } catch { /* ignore */ }
+            try { engine.Stop(); } catch { /* ignore */ }
+            playerNode?.Dispose();
+            engine.Dispose();
+            playerNode = null;
+            engine = null;
+            connectedFormat = null;
+        }
+    }
+
+    /// <summary>Points a new engine's output unit at the wanted speaker, before anything is connected or started.</summary>
+    void PointOutput(AVAudioEngine created)
+    {
+        this.engineOutput = this.wantedOutput;
+        if (this.wantedOutput is not { } uid)
+            return;
+
+        var deviceId = MacAudioHardware.FindDevice(uid, AudioDeviceIo.Output);
+        var status = deviceId == 0
+            ? AudioUnit.AudioUnitStatus.InvalidParameter
+            : created.OutputNode.AudioUnit?.SetCurrentDevice(deviceId, AudioUnit.AudioUnitScopeType.Global) ?? AudioUnit.AudioUnitStatus.Uninitialized;
+        if (status != AudioUnit.AudioUnitStatus.OK)
+        {
+            logger.LogWarning("Failed to speak through {Device} ({Status}); using the system default", uid, status);
+            this.engineOutput = null;
+        }
+    }
+#endif
+
     void HandleSynthesizerBuffer(AVAudioBuffer buffer)
     {
         if (buffer is not AVAudioPcmBuffer pcm)
@@ -163,6 +219,9 @@ public class TextToSpeechImpl(ILogger<TextToSpeechImpl> logger) : ITextToSpeechS
             if (engine == null)
             {
                 engine = new AVAudioEngine();
+#if MACOS
+                this.PointOutput(engine);
+#endif
                 playerNode = new AVAudioPlayerNode();
                 engine.AttachNode(playerNode);
             }

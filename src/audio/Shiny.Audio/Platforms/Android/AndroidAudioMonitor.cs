@@ -226,6 +226,10 @@ public class AndroidAudioMonitor(AndroidPlatform platform, ILogger<AndroidAudioM
             trk.SetPreferredDevice(info);
     }
 
+    /// <summary>The platform device behind the first of <paramref name="preferred"/> still present, by <see cref="AudioDevicePreference"/>'s rule.</summary>
+    internal static AudioDeviceInfo? FirstConnected(GetDevicesTargets target, IReadOnlyList<AudioDevice> preferred)
+        => AudioDevicePreference.FirstConnected(preferred, device => FindDeviceInfo(target, device.Id));
+
     internal static AudioDeviceInfo? FindDeviceInfo(GetDevicesTargets target, string id)
     {
         var am = (AudioManager?)Android.App.Application.Context.GetSystemService(Context.AudioService);

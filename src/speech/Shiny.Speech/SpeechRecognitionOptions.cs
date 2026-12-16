@@ -50,4 +50,21 @@ public record SpeechRecognitionOptions
     /// </para>
     /// </summary>
     public bool DeactivateAudioSessionOnStop { get; init; } = true;
+
+    /// <summary>
+    /// The microphones to listen to in order of preference, each one of <see cref="IAudioDevices.GetInputs"/>: the
+    /// first one connected when recognition starts is used, and the system default when none of them is (the rule is
+    /// <see cref="AudioDevicePreference"/>'s). <c>null</c> or empty listens to the system default, as recognition
+    /// always has.
+    /// <para>
+    /// Honoured wherever the capture belongs to Shiny: every cloud provider (handed on as
+    /// <see cref="AudioCaptureOptions.InputDevices"/>) and the native macOS recognizer, which points its own
+    /// <c>AVAudioEngine</c> at the device; on iOS / Mac Catalyst it becomes the session's preferred input.
+    /// </para>
+    /// <para>
+    /// <b>Ignored on Android, Windows and the browser</b>, whose recognizers open the microphone themselves and always
+    /// listen to the default. Use a cloud provider there to listen to another microphone.
+    /// </para>
+    /// </summary>
+    public IReadOnlyList<AudioDevice>? InputDevices { get; init; }
 }

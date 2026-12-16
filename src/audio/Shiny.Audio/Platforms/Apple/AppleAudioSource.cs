@@ -82,15 +82,16 @@ public class AppleAudioSource(ILogger<AppleAudioSource> logger) : IAudioSource
         if (activeError != null)
             throw new InvalidOperationException($"Failed to activate audio session: {activeError.LocalizedDescription}");
 
-        // iOS routes by preference rather than by device: the session takes the chosen port as its
-        // preferred input, and the route follows. A port that has since gone away is skipped.
-        if (options.InputDevice is { } chosen)
+        // iOS routes by preference rather than by device: the session takes the first chosen port that's
+        // still available as its preferred input, and the route follows.
+        var preferred = options.PreferredInputs;
+        if (preferred.Count > 0)
         {
-            var port = audioSession.AvailableInputs?.FirstOrDefault(p => p.UID == chosen.Id);
+            var port = AppleAudioRoutes.FirstAvailableInput(audioSession, preferred);
             if (port != null)
                 audioSession.SetPreferredInput(port, out _);
             else
-                logger.LogDebug("Chosen input {Device} is not available; using the current route", chosen.Name);
+                logger.LogDebug("None of the chosen inputs is available; using the current route");
         }
 #endif
 
@@ -109,8 +110,8 @@ public class AppleAudioSource(ILogger<AppleAudioSource> logger) : IAudioSource
         // The input node captures from the system default unless its I/O unit is pointed elsewhere,
         // which has to happen before the format is read and the engine is prepared. After voice
         // processing too, since enabling that swaps the unit underneath the node.
-        if (options.InputDevice is { } chosen)
-            this.SelectInputDevice(inputNode, chosen);
+        if (options.PreferredInputs.Count > 0)
+            this.SelectInputDevice(inputNode, options.PreferredInputs);
 #endif
 
         // IAudioSource's contract is 16 kHz / mono / PCM16 (matching AndroidAudioSource), but the
@@ -159,18 +160,15 @@ public class AppleAudioSource(ILogger<AppleAudioSource> logger) : IAudioSource
     }
 
 #if MACOS
-    void SelectInputDevice(AVAudioInputNode inputNode, AudioDevice device)
+    void SelectInputDevice(AVAudioInputNode inputNode, IReadOnlyList<AudioDevice> preferred)
     {
-        var deviceId = MacAudioHardware.FindDevice(device.Id);
-        if (deviceId == 0)
+        if (!MacAudioHardware.SelectFirstConnected(inputNode.AudioUnit, preferred, out var device, out var status))
         {
-            logger.LogDebug("Chosen input {Device} is no longer connected; using the system default", device.Name);
+            logger.LogDebug("None of the chosen inputs is connected; using the system default");
             return;
         }
-
-        var status = inputNode.AudioUnit?.SetCurrentDevice(deviceId, AudioUnit.AudioUnitScopeType.Global);
         if (status != AudioUnit.AudioUnitStatus.OK)
-            logger.LogWarning("Failed to select input {Device} ({Status}); using the system default", device.Name, status);
+            logger.LogWarning("Failed to select input {Device} ({Status}); using the system default", device!.Name, status);
     }
 #endif
 
