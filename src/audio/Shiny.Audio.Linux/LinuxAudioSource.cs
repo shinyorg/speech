@@ -86,6 +86,12 @@ public class LinuxAudioSource(ILogger<LinuxAudioSource> logger) : IAudioSource
         {
             logger.LogError(ex, "Linux audio capture failed");
         }
+        finally
+        {
+            // Freed here, on the thread that reads it, once no read is under way: freeing a pa_simple stream (or an
+            // ALSA PCM) while another thread is blocked reading it is a use-after-free that aborts the process.
+            pcm.Dispose();
+        }
     }
 
     /// <summary>
@@ -118,10 +124,10 @@ public class LinuxAudioSource(ILogger<LinuxAudioSource> logger) : IAudioSource
 
         await this.cts.CancelAsync();
 
-        // Dispose the backend stream first: it unblocks the pump thread out of its native read.
-        this.stream?.Dispose();
+        // The pump frees the stream itself as it ends, after the read it's in returns (20 ms of audio at most while
+        // the stream runs). Never freed from here: neither backend's read can be woken by freeing the stream under
+        // it, and doing so aborts the process. A read that outlasts the wait frees it when it returns.
         this.stream = null;
-
         if (this.captureThread != null)
         {
             this.captureThread.Join(TimeSpan.FromSeconds(2));

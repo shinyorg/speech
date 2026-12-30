@@ -54,7 +54,13 @@ public class LinuxAudioMonitor(ILogger<LinuxAudioMonitor> logger) : IAudioMonito
         this.cts = new CancellationTokenSource();
         var token = this.cts.Token;
 
-        this.pumpThread = new Thread(() => this.Pump(token))
+        PcmStream source, sink;
+        lock (this.sync)
+        {
+            source = this.capture!;
+            sink = this.playback!;
+        }
+        this.pumpThread = new Thread(() => this.Pump(source, sink, token))
         {
             IsBackground = true,
             Name = "Shiny.Audio Linux monitor"
@@ -95,7 +101,7 @@ public class LinuxAudioMonitor(ILogger<LinuxAudioMonitor> logger) : IAudioMonito
             ?.Name;
     }
 
-    void Pump(CancellationToken token)
+    void Pump(PcmStream source, PcmStream sink, CancellationToken token)
     {
         var buffer = new byte[ChunkBytes];
         var throttle = new AudioLevelThrottle();
@@ -104,16 +110,6 @@ public class LinuxAudioMonitor(ILogger<LinuxAudioMonitor> logger) : IAudioMonito
         {
             while (!token.IsCancellationRequested)
             {
-                PcmStream? source, sink;
-                lock (this.sync)
-                {
-                    source = this.capture;
-                    sink = this.playback;
-                }
-
-                if (source == null || sink == null)
-                    break;
-
                 var read = source.Read(buffer, buffer.Length);
                 if (read <= 0)
                     continue;
@@ -128,6 +124,13 @@ public class LinuxAudioMonitor(ILogger<LinuxAudioMonitor> logger) : IAudioMonito
         catch (Exception ex) when (!token.IsCancellationRequested)
         {
             logger.LogError(ex, "Linux audio monitoring failed");
+        }
+        finally
+        {
+            // Freed here, once no read or write is under way: freeing a stream another thread is blocked in aborts the
+            // process (see LinuxAudioSource).
+            source.Dispose();
+            sink.Dispose();
         }
     }
 
@@ -154,11 +157,9 @@ public class LinuxAudioMonitor(ILogger<LinuxAudioMonitor> logger) : IAudioMonito
 
         await this.cts.CancelAsync();
 
-        // Disposing the streams unblocks the pump out of its native read/write.
+        // The pump frees both streams as it ends, after the read or write it's in returns; never from here.
         lock (this.sync)
         {
-            this.capture?.Dispose();
-            this.playback?.Dispose();
             this.capture = null;
             this.playback = null;
         }
